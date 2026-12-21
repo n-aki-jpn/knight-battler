@@ -1,0 +1,1764 @@
+import { AssetManager } from './AssetManager';
+import { BgmManager, BgmTrackId } from './BgmManager';
+import { CameraSystem } from './CameraSystem';
+import { CampaignState } from './CampaignState';
+import { CombatSystem } from './CombatSystem';
+import { EnemySystem } from './EnemySystem';
+import { GamepadInfo, InputManager } from './InputManager';
+import { NarrationManager } from './NarrationManager';
+import { Player } from './Player';
+import { Renderer } from './Renderer';
+import { SoundManager } from './SoundManager';
+import { Stage } from './Stage';
+import { getStageConfig, GRID_STAGE_ORDER } from './StagesCatalog';
+import { StorySystem } from './StorySystem';
+import {
+  FIXED_DT,
+  GameDebugHandle,
+  GamePhase,
+  GameSnapshot,
+  HERO_DEFAULT_ORDER,
+  HERO_IDS,
+  HeroId,
+  LOGICAL_H,
+  LOGICAL_W,
+  SplitMode,
+  StageId,
+  WarpEffect,
+  WeaponBannerState,
+  WeaponId,
+  WeaponPickupState,
+} from './types';
+import { ALL_WEAPON_IDS, BOSS_WEAPONS, loadUnlockedWeapons, saveUnlockedWeapons, weaponForStage } from './Weapons';
+
+export type EngineStateListener = (snapshot: GameSnapshot) => void;
+
+const HERO_ORDER: readonly HeroId[] = HERO_IDS;
+const AUDIO_PREFS_KEY = 'chromeVanguard.audio.v1';
+
+interface AudioPrefs {
+  sfx: boolean;
+  bgm: boolean;
+  voice: boolean;
+}
+
+function loadAudioPrefs(): AudioPrefs {
+  try {
+    const raw = window.localStorage.getItem(AUDIO_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AudioPrefs>;
+      return {
+        sfx: parsed.sfx !== false,
+        bgm: parsed.bgm !== false,
+        voice: parsed.voice !== false,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { sfx: true, bgm: true, voice: true };
+}
+
+function saveAudioPrefs(prefs: AudioPrefs): void {
+  try {
+    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+export class GameEngine {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly stage: Stage;
+  private readonly input: InputManager;
+  private readonly camera: CameraSystem;
+  private readonly renderer: Renderer;
+  private readonly combat: CombatSystem;
+  private readonly enemies: EnemySystem;
+  private readonly sound: SoundManager;
+  private readonly bgm: BgmManager;
+  private readonly narration: NarrationManager;
+  private readonly assetManager: AssetManager;
+  private readonly campaign: CampaignState;
+  private readonly story: StorySystem;
+
+  private players: Player[] = [];
+  private warpEffects: WarpEffect[] = [];
+
+  // Starts on the Title Screen (CONTINUE / NEW GAME)
+  private phase: GamePhase = 'title';
+  private titleCursor: 0 | 1 = 0;
+  private titleConfirmNewGame = false;
+  private titleConfirmChoice: 0 | 1 = 0;
+  private currentStageId: StageId = 'intro';
+  private stageSelectCursor = 0; // index into GRID_STAGE_ORDER (0..8)
+  private splitMode: SplitMode = 'vertical';
+  private bossLocked = false;
+  private bossGateTriggered = false;
+  private stageTime = 0;
+
+  // Boss reward weapons
+  private unlockedWeapons: WeaponId[] = loadUnlockedWeapons();
+  private weaponPickup: WeaponPickupState | null = null;
+  private weaponBanner: WeaponBannerState | null = null;
+  private lastAcquiredWeapon: WeaponId | null = null;
+  /** Countdown to 'clear' phase after boss defeat (null = not pending) */
+  private clearDelay: number | null = null;
+  private gameOverDelay: number | null = null;
+  private pickupAutoTimer = 0;
+
+  private rafId: number | null = null;
+  private lastFrameMs = 0;
+  private accumulator = 0;
+  private fps = 60;
+  private fpsFrames = 0;
+  private fpsElapsed = 0;
+  private lastNotifyTime = 0;
+  private stateListener: EngineStateListener | null = null;
+  private canvasClickHandler: (e: MouseEvent) => void;
+  private gestureUnlockHandler: () => void;
+  private selectKeyHandler: (e: KeyboardEvent) => void;
+
+  constructor(canvas: HTMLCanvasElement, onState?: EngineStateListener) {
+    this.canvas = canvas;
+    this.canvas.width = LOGICAL_W;
+    this.canvas.height = LOGICAL_H;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to acquire 2D rendering context');
+    }
+    this.ctx = ctx;
+
+    this.phase = 'title';
+    this.stage = new Stage();
+    this.sound = new SoundManager();
+    this.bgm = new BgmManager();
+    this.narration = new NarrationManager();
+    const audioPrefs = loadAudioPrefs();
+    this.sound.setMuted(!audioPrefs.sfx);
+    this.bgm.setEnabled(audioPrefs.bgm);
+    this.narration.setEnabled(audioPrefs.voice);
+    this.sound.onUnlock(() => {
+      const ctx = this.sound.getContext();
+      if (ctx) {
+        this.bgm.attach(ctx, this.sound.getNoiseBuffer());
+      }
+    });
+    this.narration.setOnSpeakingChange((speaking) => {
+      this.bgm.setDucked(speaking);
+    });
+    this.input = new InputManager(() => this.sound.unlock());
+    this.camera = new CameraSystem();
+    this.renderer = new Renderer();
+    this.combat = new CombatSystem();
+    this.combat.setOnWeaknessHit(() => this.sound.play('weaknessHit'));
+    this.campaign = new CampaignState();
+    this.titleCursor = this.hasSaveData() ? 0 : 1;
+    this.story = new StorySystem();
+    this.story.setSpeechCallbacks(
+      (line) => this.narration.speakLine(line),
+      () => this.narration.stop(),
+    );
+    const initCfg = getStageConfig(this.currentStageId);
+    this.stage.buildForStage(initCfg);
+    this.enemies = new EnemySystem(this.stage, initCfg);
+    this.assetManager = new AssetManager();
+    this.renderer.setAssetManager(this.assetManager);
+    void this.assetManager.init();
+    this.stateListener = onState ?? null;
+
+    this.gestureUnlockHandler = () => {
+      this.sound.unlock();
+    };
+    window.addEventListener('pointerdown', this.gestureUnlockHandler, { passive: true });
+    window.addEventListener('keydown', this.gestureUnlockHandler, { passive: true });
+
+    this.canvasClickHandler = (e: MouseEvent) => this.handleCanvasClick(e);
+    this.canvas.addEventListener('click', this.canvasClickHandler);
+
+    this.selectKeyHandler = (e: KeyboardEvent) => this.handlePhaseKey(e);
+    window.addEventListener('keydown', this.selectKeyHandler);
+
+    // Default setup: 2P active (1P=RAY, 2P=AXEL; 3P=IRIS, 4P=RAY when enabled)
+    this.setPlayerCount(2);
+    this.syncBgmTrack();
+    this.exposeDebugHandle();
+  }
+
+  public start(): void {
+    if (this.rafId !== null) return;
+    this.lastFrameMs = performance.now();
+    this.emitState();
+    const tick = (nowMs: number) => {
+      const rawDt = (nowMs - this.lastFrameMs) / 1000;
+      this.lastFrameMs = nowMs;
+      const clampedDt = Math.min(rawDt, 0.05);
+
+      this.fpsFrames++;
+      this.fpsElapsed += clampedDt;
+      if (this.fpsElapsed >= 0.5) {
+        this.fps = Math.round(this.fpsFrames / this.fpsElapsed);
+        this.fpsFrames = 0;
+        this.fpsElapsed = 0;
+      }
+
+      this.accumulator += clampedDt;
+      while (this.accumulator >= FIXED_DT) {
+        this.fixedUpdate(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+      }
+
+      this.render();
+
+      if (nowMs - this.lastNotifyTime > 120) {
+        this.lastNotifyTime = nowMs;
+        this.emitState();
+      }
+
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public stop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.input.dispose();
+    this.canvas.removeEventListener('click', this.canvasClickHandler);
+    window.removeEventListener('pointerdown', this.gestureUnlockHandler);
+    window.removeEventListener('keydown', this.gestureUnlockHandler);
+    window.removeEventListener('keydown', this.selectKeyHandler);
+    this.bgm.dispose();
+    this.narration.stop();
+  }
+
+  public isMuted(): boolean {
+    return this.sound.isMuted();
+  }
+
+  public isBgmEnabled(): boolean {
+    return this.bgm.isEnabled();
+  }
+
+  public isVoiceEnabled(): boolean {
+    return this.narration.isEnabled();
+  }
+
+  private persistAudioPrefs(): void {
+    saveAudioPrefs({
+      sfx: !this.sound.isMuted(),
+      bgm: this.bgm.isEnabled(),
+      voice: this.narration.isEnabled(),
+    });
+  }
+
+  public getAssetManager(): AssetManager {
+    return this.assetManager;
+  }
+
+  public toggleMute(): boolean {
+    this.sound.unlock();
+    const muted = this.sound.toggleMute();
+    this.persistAudioPrefs();
+    this.emitState();
+    return muted;
+  }
+
+  public toggleBgm(): boolean {
+    this.sound.unlock();
+    const enabled = this.bgm.toggle();
+    this.persistAudioPrefs();
+    this.emitState();
+    return enabled;
+  }
+
+  public toggleVoice(): boolean {
+    this.sound.unlock();
+    const enabled = this.narration.toggle();
+    this.persistAudioPrefs();
+    this.emitState();
+    return enabled;
+  }
+
+  private resolveBgmTrack(): BgmTrackId {
+    switch (this.phase) {
+      case 'title':
+        return 'title';
+      case 'select':
+      case 'stage_select':
+        return 'select';
+      case 'clear':
+        return 'victory';
+      case 'gameover':
+        return 'gameover';
+      case 'ending':
+        return 'ending';
+      case 'playing':
+        if (this.bossLocked || this.bossGateTriggered) {
+          if (this.currentStageId === 'final') {
+            return this.enemies.boss?.phase === 2 ? 'final_boss_p2' : 'final_boss';
+          }
+          return 'boss';
+        }
+        if (
+          this.currentStageId === 'cryo' ||
+          this.currentStageId === 'gravity' ||
+          this.currentStageId === 'hydro'
+        ) {
+          return 'stage_cool';
+        }
+        if (
+          this.currentStageId === 'magma' ||
+          this.currentStageId === 'solar' ||
+          this.currentStageId === 'venom' ||
+          this.currentStageId === 'final'
+        ) {
+          return 'stage_heat';
+        }
+        return 'stage_cyber';
+    }
+  }
+
+  private syncBgmTrack(): void {
+    const next = this.resolveBgmTrack();
+    if (this.bgm.getCurrentTrack() !== next) {
+      this.bgm.playTrack(next);
+    }
+  }
+
+  private hasSaveData(): boolean {
+    return (
+      this.campaign.introCleared ||
+      this.campaign.clearedStages.length > 0 ||
+      this.unlockedWeapons.length > 0
+    );
+  }
+
+  public startContinue(): void {
+    this.sound.unlock();
+    if (!this.hasSaveData()) return;
+    this.titleConfirmNewGame = false;
+    this.sound.play('uiConfirm');
+    this.narration.announce('クローム・ヴァンガード、作戦再開！', 'hq');
+    this.setPhase('select');
+  }
+
+  public startNewGame(force = false): void {
+    this.sound.unlock();
+    if (this.hasSaveData() && !force) {
+      this.titleConfirmNewGame = true;
+      this.titleConfirmChoice = 0;
+      this.sound.play('uiMove');
+      this.emitState();
+      return;
+    }
+    this.campaign.resetCampaign();
+    this.lockAllWeapons();
+    this.lastAcquiredWeapon = null;
+    this.weaponPickup = null;
+    this.weaponBanner = null;
+    this.stageSelectCursor = 0;
+    this.currentStageId = 'intro';
+    this.titleConfirmNewGame = false;
+    this.sound.play('uiConfirm');
+    this.narration.announce('クローム・ヴァンガード、新規作戦を開始します！', 'narration');
+    this.setPhase('select');
+  }
+
+  public setPhase(phase: GamePhase): void {
+    this.sound.unlock();
+    this.phase = phase;
+    if (phase === 'title') {
+      this.titleConfirmNewGame = false;
+      this.titleCursor = this.hasSaveData() ? 0 : 1;
+      this.sound.play('uiMove');
+    } else if (phase === 'playing') {
+      this.sound.play('uiConfirm');
+      this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    } else if (phase === 'stage_select') {
+      if (this.stageSelectCursor === 4 && !this.campaign.isFinalUnlocked()) {
+        this.stageSelectCursor = 0;
+      }
+      this.sound.play('uiConfirm');
+      this.maybeTriggerOmegaAwakening();
+    } else if (phase === 'gameover') {
+      this.sound.play('bossAlarm');
+      this.narration.announce('ミッション失敗。緊急撤退します。', 'hq');
+    } else {
+      this.sound.play('uiMove');
+    }
+    this.syncBgmTrack();
+    this.emitState();
+  }
+
+  public startFromSquadSelect(): void {
+    this.sound.unlock();
+    if (!this.campaign.introCleared) {
+      this.selectStage('intro');
+    } else {
+      this.setPhase('stage_select');
+    }
+  }
+
+  public selectStage(id: StageId): void {
+    this.sound.unlock();
+    const cfg = getStageConfig(id);
+    this.currentStageId = id;
+    const gridIdx = GRID_STAGE_ORDER.indexOf(id);
+    if (gridIdx >= 0) this.stageSelectCursor = gridIdx;
+
+    this.stage.buildForStage(cfg);
+    this.enemies.loadStage(this.stage, cfg);
+    this.combat.reset();
+    this.story.resetStageTriggers();
+    this.bossLocked = false;
+    this.bossGateTriggered = false;
+    this.weaponPickup = null;
+    this.weaponBanner = null;
+    this.lastAcquiredWeapon = null;
+    this.clearDelay = null;
+    this.gameOverDelay = null;
+    this.warpEffects = [];
+    this.input.spreadMode = false;
+
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      if (p.downed) p.revive();
+      p.x = 180 + i * 56;
+      p.y = this.stage.floorY;
+      p.vx = 0;
+      p.vy = 0;
+      p.hp = p.maxHp;
+      p.invulnTimer = 1;
+      p.warpCooldown = 0;
+      p.chargeTime = 0;
+      p.facing = 1;
+    }
+
+    this.phase = 'playing';
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.syncBgmTrack();
+    this.sound.play('uiConfirm');
+
+    if (id === 'intro') {
+      this.story.startCutscene(this.story.getIntroOpening(), 'PROLOGUE // NEO ARCADIA', undefined, true);
+    } else {
+      this.story.showRadio(
+        {
+          speaker: 'hq',
+          speakerName: 'OP: SERA',
+          text: `${cfg.code}「${cfg.title}」突入。標的は${cfg.bossName}。`,
+          accentColor: '#00f0ff',
+        },
+        4.2,
+      );
+    }
+    this.emitState();
+  }
+
+  public unlockAllStages(): void {
+    this.sound.unlock();
+    this.campaign.unlockAllEightStages();
+    this.unlockWeapon(undefined, true);
+    this.stageSelectCursor = 4; // Highlight unlocked OMEGA CITADEL center tile
+    this.phase = 'stage_select';
+    this.story.startCutscene(this.story.getOmegaAwakening(), 'ALERT // OMEGA AWAKENING', undefined, true);
+    this.campaign.markOmegaAwakened();
+    this.sound.play('bossAlarm');
+    this.emitState();
+  }
+
+  public skipDialogue(): void {
+    if (this.story.isCutsceneActive()) {
+      this.story.skip();
+      this.sound.play('uiMove');
+      this.emitState();
+    }
+  }
+
+  public damageBossToHalf(): void {
+    const boss = this.enemies.boss;
+    if (!boss || boss.dead) return;
+    boss.hp = Math.min(boss.hp, Math.floor(boss.maxHp * 0.49));
+    this.emitState();
+  }
+
+  public killBoss(): void {
+    const boss = this.enemies.boss;
+    if (!boss || boss.dead) return;
+    this.enemies.releaseBossIntro();
+    boss.takeDamage(boss.hp + 999, 0, true);
+    this.emitState();
+  }
+
+  private maybeTriggerOmegaAwakening(): void {
+    if (this.campaign.isFinalUnlocked() && !this.campaign.omegaAwakened) {
+      this.campaign.markOmegaAwakened();
+      this.stageSelectCursor = 4;
+      this.story.startCutscene(this.story.getOmegaAwakening(), 'ALERT // OMEGA AWAKENING', undefined, true);
+      this.sound.play('bossAlarm');
+    }
+  }
+
+  public setPlayerHero(playerId: number, heroId: HeroId): void {
+    const p = this.players[playerId];
+    if (!p) return;
+    p.setHero(heroId);
+    this.sound.play('uiMove');
+    this.emitState();
+  }
+
+  public cyclePlayerHero(playerId: number, delta: 1 | -1): void {
+    const p = this.players[playerId];
+    if (!p) return;
+    const idx = HERO_ORDER.indexOf(p.heroId);
+    const next = HERO_ORDER[(idx + delta + HERO_ORDER.length) % HERO_ORDER.length];
+    this.setPlayerHero(playerId, next);
+  }
+
+  public triggerAttack(playerId = 0, chargeLevel: 0 | 1 | 2 = 0): void {
+    const p = this.players[playerId];
+    if (!p || p.downed) return;
+    p.attackTimer = chargeLevel >= 1 ? 0.3 : 0.22;
+    const attackType = chargeLevel >= 1 ? 'charge' : 'normal';
+    const sfx = this.combat.spawnPlayerAttack(p, attackType, chargeLevel, this.players, this.enemies.enemies);
+    this.sound.play(sfx);
+    this.emitState();
+  }
+
+  public triggerLinkBurst(activatorId = 0): boolean {
+    const activator = this.players[activatorId] ?? this.players[0];
+    if (!activator || activator.downed) return false;
+    const burst = this.combat.tryTriggerLinkBurst(activator, this.players, this.enemies.enemies);
+    if (burst) {
+      this.sound.play('linkBurst');
+      this.narration.announce('ヴァンガード・リンクバースト、発動！', 'hq');
+      this.emitState();
+      return true;
+    }
+    return false;
+  }
+
+  public triggerBossGate(): void {
+    if (this.phase !== 'playing') {
+      this.phase = 'playing';
+    }
+    this.input.spreadMode = false;
+    // Move 1P past boss gate while keeping 2P+ back to clearly demonstrate 3s auto-merge
+    const p1 = this.players[0];
+    if (p1) {
+      p1.x = this.stage.bossGateX + 70;
+      p1.y = this.stage.floorY;
+      p1.vx = 0;
+      p1.vy = 0;
+      p1.grounded = true;
+    }
+    for (let i = 1; i < this.players.length; i++) {
+      const p = this.players[i];
+      p.x = this.stage.bossGateX - 240 - (i - 1) * 90;
+      p.y = this.stage.floorY;
+      p.vx = 0;
+      p.vy = 0;
+      p.grounded = true;
+    }
+    const triggered = this.enemies.triggerBossGate();
+    this.bossGateTriggered = this.enemies.bossGateTriggered;
+    if (triggered) {
+      this.sound.play('bossAlarm');
+      this.narration.announce('警告！ボスエリア到達！全機、合流転送を開始します！', 'hq');
+    }
+    this.syncBgmTrack();
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.emitState();
+  }
+
+  public downPlayer(playerId = 1): void {
+    let target = this.players[playerId];
+    if (!target || target.downed) {
+      target = this.players.find((p) => !p.downed) ?? target ?? this.players[0];
+    }
+    if (!target) return;
+    if (this.phase !== 'playing') {
+      this.phase = 'playing';
+    }
+    target.enterDownedState();
+    this.combat.spawnPopup(target.x, target.y - 68, 'DOWN!', '#ff4466', 1.2, 'damage');
+    this.emitState();
+  }
+
+  public setPlayerCount(count: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.floor(count)));
+    const prevCount = this.players.length;
+
+    if (clamped < prevCount) {
+      this.players = this.players.slice(0, clamped);
+    } else if (clamped > prevCount) {
+      const anchor = this.players[0]
+        ? { x: this.players[0].x, y: this.players[0].y }
+        : { x: 180, y: this.stage.floorY };
+
+      for (let i = prevCount; i < clamped; i++) {
+        const heroId = HERO_DEFAULT_ORDER[i % HERO_DEFAULT_ORDER.length];
+        const spawnX = Math.max(80, Math.min(this.stage.width - 80, anchor.x + i * 56));
+        const p = new Player(i, heroId, spawnX, anchor.y);
+        p.warpTargetId = i === 0 ? Math.min(1, clamped - 1) : 0;
+        this.players.push(p);
+      }
+    }
+
+    // Ensure valid warp targets for every player (3P/4P default: furthest-ahead alive ally)
+    for (const p of this.players) {
+      if (this.players.length <= 1) {
+        p.warpTargetId = p.id;
+      } else {
+        const furthest = this.findFurthestAliveAlly(p);
+        p.warpTargetId = furthest ? furthest.id : (p.id + 1) % this.players.length;
+      }
+    }
+
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.emitState();
+  }
+
+  public setAiEnabled(enabled: boolean): void {
+    this.input.aiEnabled = enabled;
+    this.emitState();
+  }
+
+  public setSplitMode(mode: SplitMode): void {
+    this.splitMode = mode;
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.emitState();
+  }
+
+  public spreadPlayers(): void {
+    const spots = [240, 1780, 3300, 4800];
+    this.input.spreadMode = true;
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      p.x = spots[i] ?? 240 + i * 1500;
+      p.y = this.stage.floorY;
+      p.vx = 0;
+      p.vy = 0;
+      p.grounded = true;
+    }
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.emitState();
+  }
+
+  public gatherPlayers(): void {
+    this.input.spreadMode = false;
+    const anchor = this.players[0]
+      ? { x: this.players[0].x, y: Math.min(this.players[0].y, this.stage.floorY) }
+      : { x: 240, y: this.stage.floorY };
+
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      if (i > 0) {
+        this.warpEffects.push({
+          x: p.x,
+          y: p.y,
+          accentColor: p.accentColor,
+          life: 0.45,
+          maxLife: 0.45,
+          kind: 'depart',
+        });
+        p.x = Math.max(80, Math.min(this.stage.width - 80, anchor.x + i * 48));
+        p.y = anchor.y;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = true;
+        this.warpEffects.push({
+          x: p.x,
+          y: p.y,
+          accentColor: p.accentColor,
+          life: 0.55,
+          maxLife: 0.55,
+          kind: 'arrive',
+        });
+      }
+    }
+    this.sound.play('warp');
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
+    this.emitState();
+  }
+
+  public forceWarp(fromId = 1, toId = 0): void {
+    if (this.players.length < 2) return;
+    const src = this.players[fromId] ?? this.players[1];
+    const dst = this.players[toId] ?? this.players[0];
+    if (!src || !dst || src.id === dst.id) return;
+    this.performWarp(src, dst, true);
+    this.emitState();
+  }
+
+  public fillLinkGauge(): void {
+    this.combat.fillLinkGauge();
+    this.sound.play('chargeFull');
+    this.emitState();
+  }
+
+  public unlockWeapon(id?: WeaponId, silent = false): void {
+    const ids = id ? [id] : ALL_WEAPON_IDS;
+    for (const wid of ids) {
+      if (!BOSS_WEAPONS[wid]) continue;
+      const isNew = !this.unlockedWeapons.includes(wid);
+      if (isNew) this.unlockedWeapons.push(wid);
+      this.lastAcquiredWeapon = wid;
+      if (!silent) {
+        const def = BOSS_WEAPONS[wid];
+        this.weaponBanner = {
+          weaponId: wid,
+          text: `${isNew ? 'NEW WEAPON ACQUIRED' : 'WEAPON RECOVERED'}: ${def.name}`,
+          timer: 4,
+          maxTimer: 4,
+          color: def.color,
+        };
+      }
+    }
+    saveUnlockedWeapons(this.unlockedWeapons);
+    this.sound.play('chargeFull');
+    this.emitState();
+  }
+
+  public lockAllWeapons(): void {
+    this.unlockedWeapons = [];
+    for (const p of this.players) p.equippedWeapon = null;
+    saveUnlockedWeapons(this.unlockedWeapons);
+    this.emitState();
+  }
+
+  public equipWeapon(playerId: number, id: WeaponId | null): void {
+    const p = this.players[playerId];
+    if (!p) return;
+    if (id !== null && !this.unlockedWeapons.includes(id)) return;
+    p.equippedWeapon = id;
+    this.emitState();
+  }
+
+  /** Cycle: base kit -> each unlocked weapon -> base kit */
+  private cycleWeapon(p: Player): void {
+    if (this.unlockedWeapons.length === 0) {
+      this.combat.spawnPopup(p.x, p.y - 70, 'NO SUB-WEAPON', '#8899aa', 0.8, 'charge');
+      return;
+    }
+    const order: Array<WeaponId | null> = [null, ...this.unlockedWeapons];
+    const idx = order.indexOf(p.equippedWeapon);
+    p.equippedWeapon = order[(idx + 1) % order.length];
+    const label = p.equippedWeapon ? BOSS_WEAPONS[p.equippedWeapon].name : 'BASE KIT';
+    const color = p.equippedWeapon ? BOSS_WEAPONS[p.equippedWeapon].glowColor : p.accentColor;
+    this.combat.spawnPopup(p.x, p.y - 70, label, color, 0.9, 'charge');
+    this.sound.play('uiMove');
+  }
+
+  /** Restart current stage keeping heroes, player count and unlocked/equipped weapons */
+  public restartStage(): void {
+    this.selectStage(this.currentStageId);
+  }
+
+  private updateWeaponReward(dt: number): void {
+    if (this.weaponBanner) {
+      this.weaponBanner.timer -= dt;
+      if (this.weaponBanner.timer <= 0) this.weaponBanner = null;
+    }
+    const pk = this.weaponPickup;
+    if (pk && this.phase === 'playing') {
+      pk.age += dt;
+      if (pk.state === 'dropping') {
+        pk.y = Math.min(this.stage.floorY - 10, pk.y + 160 * dt);
+        if (pk.y >= this.stage.floorY - 10) pk.state = 'idle';
+      }
+      if (pk.state !== 'collected') {
+        this.pickupAutoTimer += dt;
+        const toucher = this.players.find(
+          (p) => !p.downed && Math.abs(p.x - pk.x) < 30 && Math.abs(p.y - 22 - (pk.y - 22)) < 50,
+        );
+        if (toucher || this.pickupAutoTimer > 8) {
+          pk.state = 'collected';
+          pk.collectTimer = 0.6;
+          this.unlockWeapon(pk.weaponId);
+          this.narration.announce('新兵装を取得しました！', 'hq');
+          this.combat.spawnRing(pk.x, pk.y - 22, 60, pk.color, 0.5);
+          this.clearDelay = 2.4;
+        }
+      } else {
+        pk.collectTimer -= dt;
+        if (pk.collectTimer <= 0) this.weaponPickup = null;
+      }
+    }
+    if (this.clearDelay !== null && this.phase === 'playing') {
+      this.clearDelay -= dt;
+      if (this.clearDelay <= 0) {
+        this.clearDelay = null;
+    this.gameOverDelay = null;
+        this.phase = 'clear';
+        this.syncBgmTrack();
+        this.sound.play('linkBurst');
+        this.narration.announce('ミッションクリア！', 'narration');
+      }
+    }
+  }
+
+  public getGamepadInfos(): GamepadInfo[] {
+    return this.input.getGamepadInfos();
+  }
+
+  public getState(): GameSnapshot {
+    const padInfos = this.input.getGamepadInfos();
+    const cfg = getStageConfig(this.currentStageId);
+    return {
+      phase: this.phase,
+      playerCount: this.players.length,
+      splitMode: this.splitMode,
+      cameraLayout: this.camera.getLayout(),
+      cameraZoom: this.camera.getZoom(),
+      hasSaveData: this.hasSaveData(),
+      titleCursor: this.titleCursor,
+      titleConfirmNewGame: this.titleConfirmNewGame,
+      titleConfirmChoice: this.titleConfirmChoice,
+      viewportCount: this.camera.getViewports().length,
+      linkGauge: this.combat.getLinkGauge(),
+      fps: this.fps,
+      aiEnabled: this.input.aiEnabled,
+      spreadMode: this.input.spreadMode,
+      bossLocked: this.bossLocked,
+      stageTime: this.stageTime,
+      assets: this.assetManager.getStatusSummary(),
+      players: this.players.map((p) => ({
+        id: p.id,
+        heroId: p.heroId,
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        hp: Math.round(p.hp),
+        maxHp: p.maxHp,
+        downed: p.downed,
+        warpCooldown: Number(p.warpCooldown.toFixed(2)),
+        warpTargetId: p.warpTargetId,
+        accentColor: p.accentColor,
+        grounded: p.grounded,
+        equippedWeapon: p.equippedWeapon,
+      })),
+      unlockedWeapons: [...this.unlockedWeapons],
+      weaponPickup: this.weaponPickup ? { ...this.weaponPickup } : null,
+      connectedPads: padInfos.length,
+      hasSwitchPro: padInfos.some((p) => p.isSwitchPro),
+      currentStageId: this.currentStageId,
+      stageTitle: cfg.title,
+      stageSubtitle: cfg.subtitle,
+      stageTheme: cfg.theme,
+      clearedStages: [...this.campaign.clearedStages],
+      introCleared: this.campaign.introCleared,
+      finalUnlocked: this.campaign.isFinalUnlocked(),
+      stageSelectCursor: this.stageSelectCursor,
+      activeDialogue: this.story.getActiveDialogue(),
+      radioComms: this.story.getRadioComms(),
+      finalCleared: this.campaign.finalCleared,
+      bossName: this.enemies.boss?.bossName ?? cfg.bossName,
+      bossPhase: this.enemies.boss?.phase ?? 1,
+      bgmEnabled: this.bgm.isEnabled(),
+      voiceEnabled: this.narration.isEnabled(),
+      bgmTrack: this.bgm.getCurrentTrack() ?? undefined,
+      bgmTrackLabel: this.bgm.getCurrentTrackLabel(),
+      voiceSpeaking: this.narration.isSpeaking(),
+    };
+  }
+
+  private tryDeployStageCursor(): void {
+    const id = GRID_STAGE_ORDER[this.stageSelectCursor];
+    if (!id) return;
+    if (id === 'final' && !this.campaign.isFinalUnlocked()) {
+      this.sound.play('uiMove');
+      this.story.showRadio(
+        {
+          speaker: 'hq',
+          speakerName: 'OP: SERA',
+          text: `OMEGA CITADEL はロック中だ（残り ${8 - this.campaign.getEightClearedCount()} セクター）。`,
+          accentColor: '#ff5a5a',
+        },
+        3.2,
+      );
+      return;
+    }
+    this.selectStage(id);
+  }
+
+  private moveStageCursor(dx: number, dy: number): void {
+    const finalLocked = !this.campaign.isFinalUnlocked();
+    let col = this.stageSelectCursor % 3;
+    let row = Math.floor(this.stageSelectCursor / 3);
+    col = (col + dx + 3) % 3;
+    row = (row + dy + 3) % 3;
+    let next = row * 3 + col;
+    if (finalLocked && next === 4) {
+      // Skip hidden center tile until all 8 sectors are cleared
+      col = (col + (dx !== 0 ? dx : 0) + 3) % 3;
+      row = (row + (dy !== 0 ? dy : 0) + 3) % 3;
+      next = row * 3 + col;
+      if (next === 4) next = 0;
+    }
+    this.stageSelectCursor = next;
+    this.sound.play('uiMove');
+    this.emitState();
+  }
+
+  private handlePhaseKey(e: KeyboardEvent): void {
+    // Active cutscene intercepts confirm/skip keys in any phase
+    if (this.story.isCutsceneActive()) {
+      if (e.code === 'Escape' || e.code === 'Backspace') {
+        e.preventDefault();
+        this.skipDialogue();
+      } else if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyF') {
+        e.preventDefault();
+        this.story.advance();
+        this.emitState();
+      }
+      return;
+    }
+
+    // Quick boss test shortcuts during active boss fight
+    if (this.phase === 'playing') {
+      if (e.code === 'F8') {
+        e.preventDefault();
+        this.damageBossToHalf();
+        return;
+      }
+      if (e.code === 'F9') {
+        e.preventDefault();
+        this.killBoss();
+        return;
+      }
+    }
+
+    if (this.phase === 'title') {
+      if (this.titleConfirmNewGame) {
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+          e.preventDefault();
+          this.titleConfirmChoice = this.titleConfirmChoice === 0 ? 1 : 0;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          if (this.titleConfirmChoice === 1) {
+            this.startNewGame(true);
+          } else {
+            this.titleConfirmNewGame = false;
+            this.sound.play('uiMove');
+            this.emitState();
+          }
+        } else if (e.code === 'Escape' || e.code === 'Backspace') {
+          e.preventDefault();
+          this.titleConfirmNewGame = false;
+          this.sound.play('uiMove');
+          this.emitState();
+        }
+        return;
+      }
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        if (this.hasSaveData()) {
+          this.titleCursor = this.titleCursor === 0 ? 1 : 0;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else {
+          this.titleCursor = 1;
+        }
+      } else if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        if (this.titleCursor === 0 && this.hasSaveData()) {
+          this.startContinue();
+        } else {
+          this.startNewGame(false);
+        }
+      }
+      return;
+    }
+
+    if (this.phase === 'gameover') {
+      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyR') {
+        e.preventDefault();
+        this.restartStage();
+        return;
+      }
+      if (e.code === 'Escape' || e.code === 'Backspace') {
+        e.preventDefault();
+        this.gameOverDelay = null;
+        this.setPhase(this.campaign.introCleared ? 'stage_select' : 'select');
+      }
+      return;
+    }
+
+    if (this.phase === 'ending') {
+      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
+        e.preventDefault();
+        this.setPhase('stage_select');
+      }
+      return;
+    }
+
+    if (this.phase === 'clear') {
+      if (e.code === 'KeyR' || e.code === 'Backspace') {
+        e.preventDefault();
+        this.restartStage();
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.weaponPickup = null;
+        this.clearDelay = null;
+    this.gameOverDelay = null;
+        this.enemies.reset();
+        this.combat.reset();
+        this.bossLocked = false;
+        this.bossGateTriggered = false;
+        this.setPhase('stage_select');
+      }
+      return;
+    }
+
+    if (this.phase === 'stage_select') {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        e.preventDefault();
+        this.moveStageCursor(-1, 0);
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        this.moveStageCursor(1, 0);
+      } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        this.moveStageCursor(0, -1);
+      } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        this.moveStageCursor(0, 1);
+      } else if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.tryDeployStageCursor();
+      } else if (e.code === 'Escape' || e.code === 'Backspace') {
+        e.preventDefault();
+        this.setPhase('select');
+      } else if (e.code === 'KeyP') {
+        e.preventDefault();
+        this.selectStage('intro');
+      }
+      return;
+    }
+
+    if (this.phase === 'select') {
+      if (e.code === 'Escape' || e.code === 'Backspace') {
+        e.preventDefault();
+        this.setPhase('title');
+      } else if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.startFromSquadSelect();
+      } else if (e.code === 'KeyA') {
+        this.cyclePlayerHero(0, -1);
+      } else if (e.code === 'KeyD') {
+        this.cyclePlayerHero(0, 1);
+      } else if (e.code === 'ArrowLeft' && this.players.length >= 2) {
+        this.cyclePlayerHero(1, -1);
+      } else if (e.code === 'ArrowRight' && this.players.length >= 2) {
+        this.cyclePlayerHero(1, 1);
+      } else if (e.code === 'Digit1') {
+        this.setPlayerCount(1);
+      } else if (e.code === 'Digit2') {
+        this.setPlayerCount(2);
+      } else if (e.code === 'Digit3') {
+        this.setPlayerCount(3);
+      } else if (e.code === 'Digit4') {
+        this.setPlayerCount(4);
+      }
+    }
+  }
+
+  private handleCanvasClick(e: MouseEvent): void {
+    this.sound.unlock();
+    const rect = this.canvas.getBoundingClientRect();
+    const lx = ((e.clientX - rect.left) / rect.width) * LOGICAL_W;
+    const ly = ((e.clientY - rect.top) / rect.height) * LOGICAL_H;
+
+    if (this.story.isCutsceneActive()) {
+      this.story.advance();
+      this.emitState();
+      return;
+    }
+
+    if (this.phase === 'title') {
+      if (this.titleConfirmNewGame) {
+        if (ly >= 266 && ly <= 304) {
+          if (lx >= 245 && lx <= 390) {
+            this.startNewGame(true);
+            return;
+          }
+          if (lx >= 410 && lx <= 555) {
+            this.titleConfirmNewGame = false;
+            this.sound.play('uiMove');
+            this.emitState();
+            return;
+          }
+        }
+        return;
+      }
+      if (lx >= 250 && lx <= 550) {
+        if (ly >= 316 && ly <= 362) {
+          if (this.hasSaveData()) {
+            this.titleCursor = 0;
+            this.startContinue();
+          }
+          return;
+        }
+        if (ly >= 374 && ly <= 416) {
+          this.titleCursor = 1;
+          this.startNewGame(false);
+          return;
+        }
+      }
+      return;
+    }
+
+    if (this.phase === 'gameover') {
+      if (ly >= 295 && ly <= 337) {
+        if (lx >= 205 && lx <= 390) {
+          this.restartStage();
+          return;
+        }
+        if (lx >= 410 && lx <= 595) {
+          this.gameOverDelay = null;
+          this.setPhase(this.campaign.introCleared ? 'stage_select' : 'select');
+          return;
+        }
+      }
+      return;
+    }
+
+    if (this.phase === 'ending' || this.phase === 'clear') {
+      this.weaponPickup = null;
+      this.clearDelay = null;
+    this.gameOverDelay = null;
+      this.setPhase('stage_select');
+      return;
+    }
+
+    if (this.phase === 'stage_select') {
+      // Exact rects shared with @ui-render
+      const finalLocked = !this.campaign.isFinalUnlocked();
+      for (let i = 0; i < GRID_STAGE_ORDER.length; i++) {
+        if (i === 4 && finalLocked) continue; // Center tile hidden until 8/8 cleared
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const tx = 28 + col * 162;
+        const ty = 76 + row * 104;
+        if (lx >= tx && lx <= tx + 148 && ly >= ty && ly <= ty + 92) {
+          if (this.stageSelectCursor === i) {
+            this.tryDeployStageCursor();
+          } else {
+            this.stageSelectCursor = i;
+            this.sound.play('uiMove');
+            this.emitState();
+          }
+          return;
+        }
+      }
+      // Bottom buttons
+      if (ly >= 394 && ly <= 432) {
+        if (lx >= 28 && lx <= 198) {
+          this.selectStage('intro');
+          return;
+        }
+        if (lx >= 212 && lx <= 382) {
+          this.setPhase('select');
+          return;
+        }
+        if (lx >= 520 && lx <= 772) {
+          this.tryDeployStageCursor();
+          return;
+        }
+      }
+      return;
+    }
+
+    if (this.phase === 'select') {
+      // START MISSION button region (bottom center)
+      if (ly >= 365 && ly <= 425 && lx >= 260 && lx <= 540) {
+        this.startFromSquadSelect();
+        return;
+      }
+
+      // Clicking a player slot card cycles that player's hero (supports duplicate heroes)
+      const slotCount = 4;
+      const gap = 14;
+      const cardW = 172;
+      const totalW = slotCount * cardW + (slotCount - 1) * gap;
+      const startX = (LOGICAL_W - totalW) * 0.5;
+      if (ly >= 88 && ly <= 345) {
+        for (let i = 0; i < slotCount; i++) {
+          const cx = startX + i * (cardW + gap);
+          if (lx >= cx && lx <= cx + cardW) {
+            if (i >= this.players.length) {
+              this.setPlayerCount(i + 1);
+              this.sound.play('uiConfirm');
+            } else {
+              const dir: 1 | -1 = lx < cx + cardW * 0.35 ? -1 : 1;
+              this.cyclePlayerHero(i, dir);
+            }
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private fixedUpdate(dt: number): void {
+    this.stageTime += dt;
+    this.syncBgmTrack();
+    if (this.story.update(dt) && !(this.narration.isEnabled() && this.narration.isSupported())) {
+      this.sound.play('voiceBlip');
+    }
+
+    // Active cutscene pauses gameplay physics/AI and listens for gamepad advance/skip
+    if (this.story.isCutsceneActive()) {
+      const menuActions = this.input.pollMenuActions();
+      for (const act of menuActions) {
+        if (act.cancel) {
+          this.skipDialogue();
+          break;
+        }
+        if (act.confirm) {
+          this.story.advance();
+          break;
+        }
+      }
+      this.input.endFrame();
+      return;
+    }
+
+    this.updateWeaponReward(dt);
+
+    // Gentle idle animation & gamepad navigation on non-playing screens
+    if (this.phase !== 'playing') {
+      for (const p of this.players) {
+        p.animTime += dt;
+        p.pose = 'idle';
+      }
+      const menuActions = this.input.pollMenuActions();
+      for (const act of menuActions) {
+        if (this.phase === 'title') {
+          if (this.titleConfirmNewGame) {
+            if (act.left || act.right) {
+              this.titleConfirmChoice = this.titleConfirmChoice === 0 ? 1 : 0;
+              this.sound.play('uiMove');
+              this.emitState();
+            } else if (act.cancel) {
+              this.titleConfirmNewGame = false;
+              this.sound.play('uiMove');
+              this.emitState();
+            } else if (act.confirm) {
+              if (this.titleConfirmChoice === 1) {
+                this.startNewGame(true);
+              } else {
+                this.titleConfirmNewGame = false;
+                this.sound.play('uiMove');
+                this.emitState();
+              }
+              break;
+            }
+          } else if (act.up || act.down) {
+            if (this.hasSaveData()) {
+              this.titleCursor = this.titleCursor === 0 ? 1 : 0;
+              this.sound.play('uiMove');
+              this.emitState();
+            }
+          } else if (act.confirm) {
+            if (this.titleCursor === 0 && this.hasSaveData()) {
+              this.startContinue();
+            } else {
+              this.startNewGame(false);
+            }
+            break;
+          }
+        } else if (this.phase === 'select') {
+          if (act.slot >= this.players.length && act.anyPressed) {
+            this.setPlayerCount(act.slot + 1);
+            this.sound.play('uiConfirm');
+          } else if (act.left) {
+            this.cyclePlayerHero(act.slot, -1);
+          } else if (act.right) {
+            this.cyclePlayerHero(act.slot, 1);
+          } else if (act.confirm) {
+            this.startFromSquadSelect();
+            break;
+          }
+        } else if (this.phase === 'stage_select') {
+          if (act.left) {
+            this.moveStageCursor(-1, 0);
+          } else if (act.right) {
+            this.moveStageCursor(1, 0);
+          } else if (act.up) {
+            this.moveStageCursor(0, -1);
+          } else if (act.down) {
+            this.moveStageCursor(0, 1);
+          } else if (act.cancel) {
+            this.setPhase('select');
+            break;
+          } else if (act.confirm) {
+            this.tryDeployStageCursor();
+            break;
+          }
+        } else if (this.phase === 'clear') {
+          if (act.cancel) {
+            this.restartStage();
+            break;
+          }
+          if (act.confirm) {
+            this.weaponPickup = null;
+            this.clearDelay = null;
+    this.gameOverDelay = null;
+            this.enemies.reset();
+            this.combat.reset();
+            this.bossLocked = false;
+            this.bossGateTriggered = false;
+            this.setPhase('stage_select');
+            break;
+          }
+        } else if (this.phase === 'gameover') {
+          if (act.confirm) {
+            this.restartStage();
+            break;
+          }
+          if (act.cancel) {
+            this.gameOverDelay = null;
+            this.setPhase(this.campaign.introCleared ? 'stage_select' : 'select');
+            break;
+          }
+        } else if (this.phase === 'ending') {
+          if (act.confirm || act.cancel) {
+            this.setPhase('stage_select');
+            break;
+          }
+        }
+      }
+      this.input.endFrame();
+      return;
+    }
+
+    // Live mid-stage radio comms triggers (non-blocking)
+    const maxPlayerX = this.players.reduce((m, p) => Math.max(m, p.x), 0);
+    this.story.checkStageTriggers(this.currentStageId, maxPlayerX);
+
+    // Hitstop during VANGUARD LINK BURST cut-in pauses physics while combat animates the banner
+    if (this.combat.isHitstop()) {
+      this.combat.update(dt, this.players, this.stage, this.enemies.enemies);
+      this.input.endFrame();
+      return;
+    }
+
+    // Update moving platforms, phase hologram platforms, and hazard pulses
+    this.stage.update(dt, this.stageTime);
+
+    // Update each player independently (flat architecture, no 1P special casing)
+    for (const p of this.players) {
+      const snap = this.input.pollPlayer(p.id, p, this.players, dt);
+
+      if (!p.downed && snap.targetSwitchPressed && this.players.length > 1) {
+        this.cycleWarpTarget(p);
+        this.sound.play('uiMove');
+      }
+      if (!p.downed && snap.warpPressed && this.players.length > 1 && p.warpCooldown <= 0) {
+        const target = this.resolveWarpTarget(p);
+        if (target) {
+          this.performWarp(p, target, false);
+          this.input.rumble(p.id, 0.4, 0.25, 110);
+        }
+      }
+      if (!p.downed && snap.weaponSwitchPressed) {
+        this.cycleWeapon(p);
+      }
+      if (!p.downed && snap.linkPressed) {
+        const burst = this.combat.tryTriggerLinkBurst(p, this.players, this.enemies.enemies);
+        if (burst) {
+          this.sound.play('linkBurst');
+          this.narration.announce('ヴァンガード・リンクバースト、発動！', 'hq');
+          for (const part of burst.participants) {
+            this.input.rumble(part.id, 0.9, 0.8, 320);
+          }
+        }
+      }
+
+      const events = p.update(dt, snap, this.stage);
+      if (events.jumped || events.doubleJumped) {
+        this.sound.play('jump');
+      }
+      if (events.dashed) {
+        this.sound.play('dash');
+      }
+      if (events.chargeReadyLevel >= 1) {
+        this.sound.play('chargeFull');
+        if (events.chargeReadyLevel === 2) {
+          this.input.rumble(p.id, 0.25, 0.15, 80);
+        }
+      }
+      if (events.attackTriggered) {
+        const sfx = this.combat.spawnPlayerAttack(
+          p,
+          events.attackType,
+          events.chargeLevel,
+          this.players,
+          this.enemies.enemies,
+        );
+        this.sound.play(sfx);
+        if (events.attackType === 'charge' && events.chargeLevel >= 1) {
+          const burst = this.combat.recordFullChargeRelease(p, this.players, this.enemies.enemies);
+          if (burst) {
+            this.sound.play('linkBurst');
+            this.narration.announce('ヴァンガード・リンクバースト、発動！', 'hq');
+            for (const part of burst.participants) {
+              this.input.rumble(part.id, 0.9, 0.8, 320);
+            }
+          }
+        }
+      }
+    }
+
+    this.input.endFrame();
+
+    // Rescue Revive: alive ally within 48px revives downed ally in 1.5s at 50% HP
+    this.updateRescueRevive(dt);
+
+    // All-downed Game Over check (works for 1P solo and 2P-4P co-op)
+    const allDowned = this.players.length > 0 && this.players.every((p) => p.downed);
+    if (allDowned) {
+      if (this.gameOverDelay === null) {
+        this.gameOverDelay = 1.1;
+        this.sound.play('bossAlarm');
+        for (const p of this.players) {
+          this.input.rumble(p.id, 0.7, 0.6, 260);
+        }
+        this.story.showRadio(
+          {
+            speaker: 'hq',
+            speakerName: 'OP: SERA',
+            text: '全機応答なし……緊急撤退シーケンスを起動する！',
+            accentColor: '#ff4466',
+          },
+          2.6,
+        );
+      } else {
+        this.gameOverDelay -= dt;
+        if (this.gameOverDelay <= 0) {
+          this.gameOverDelay = null;
+          this.setPhase('gameover');
+          return;
+        }
+      }
+    } else {
+      this.gameOverDelay = null;
+    }
+
+    // Update union-AI enemies & boss gate auto-merge
+    const activeRects = this.camera.getActiveCameraRects();
+    const enemyResult = this.enemies.update(dt, this.players, activeRects, this.combat);
+    this.bossGateTriggered = this.enemies.bossGateTriggered;
+    if (enemyResult.bossGateJustTriggered) {
+      this.sound.play('bossAlarm');
+      this.narration.announce('警告！ボスエリア到達！全機、合流転送を開始します！', 'hq');
+      this.syncBgmTrack();
+    }
+    if (enemyResult.bossMergeEvent) {
+      this.bossLocked = enemyResult.bossMergeEvent.bossLocked;
+      for (const tp of enemyResult.bossMergeEvent.teleportPlayers) {
+        const player = this.players.find((pl) => pl.id === tp.playerId);
+        if (!player) continue;
+        this.warpEffects.push({
+          x: player.x,
+          y: player.y,
+          accentColor: player.accentColor,
+          life: 0.45,
+          maxLife: 0.45,
+          kind: 'depart',
+        });
+        player.x = tp.x;
+        player.y = tp.y;
+        player.vx = 0;
+        player.vy = 0;
+        player.invulnTimer = Math.max(player.invulnTimer, 1.5);
+        this.warpEffects.push({
+          x: player.x,
+          y: player.y,
+          accentColor: player.accentColor,
+          life: 0.55,
+          maxLife: 0.55,
+          kind: 'arrive',
+        });
+      }
+      this.sound.play('warp');
+      // Play Boss Intro cutscene while boss attacks stay paused
+      const cfg = getStageConfig(this.currentStageId);
+      const introLines = this.story.getStageBossIntro(this.currentStageId);
+      if (introLines.length > 0) {
+        this.story.startCutscene(
+          introLines,
+          `TARGET // ${cfg.bossName}`,
+          () => this.enemies.releaseBossIntro(),
+          true,
+        );
+      } else {
+        this.enemies.releaseBossIntro();
+      }
+    }
+    if (enemyResult.bossPhase2JustTriggered) {
+      this.sound.play('bossAlarm');
+      this.syncBgmTrack();
+      this.story.startCutscene(
+        this.story.getOmegaPhase2(),
+        'PHASE 2 // OMEGA OVERDRIVE',
+        undefined,
+        true,
+      );
+    }
+    if (enemyResult.bossJustDefeated) {
+      this.sound.play('linkBurst');
+      const boss = this.enemies.boss;
+      if (this.currentStageId === 'intro') {
+        // Intro boss drops NO weapon! Mark intro cleared, play debrief, then go to clear -> stage_select.
+        this.campaign.markStageCleared('intro');
+        this.story.startCutscene(
+          this.story.getStageClearDialogue('intro'),
+          'PROLOGUE DEBRIEF',
+          () => {
+            this.phase = 'clear';
+            this.sound.play('linkBurst');
+          },
+          true,
+        );
+      } else if (this.currentStageId === 'final') {
+        // Final boss defeated -> True Ending cutscene -> 'ending'
+        this.campaign.markStageCleared('final');
+        this.story.startCutscene(
+          this.story.getTrueEnding(),
+          'MISSION COMPLETE // TRUE ENDING',
+          () => {
+            this.phase = 'ending';
+            this.sound.play('linkBurst');
+          },
+          true,
+        );
+      } else {
+        // One of the 8 campaign stages: drop unique weapon core
+        this.campaign.markStageCleared(this.currentStageId);
+        const wid = weaponForStage(this.currentStageId);
+        if (wid) {
+          const bx = boss ? boss.x : this.players[0]?.x ?? 0;
+          this.weaponPickup = {
+            weaponId: wid,
+            x: Math.max(60, Math.min(this.stage.width - 60, bx)),
+            y: this.stage.floorY - 120,
+            age: 0,
+            state: 'dropping',
+            collectTimer: 0,
+            color: BOSS_WEAPONS[wid].glowColor,
+          };
+          this.pickupAutoTimer = 0;
+        } else {
+          this.clearDelay = 1.5;
+        }
+      }
+    }
+
+    // Update combat pool (projectiles, slash arcs, hit sparks, popups, link burst)
+    this.combat.update(dt, this.players, this.stage, this.enemies.enemies);
+
+    // Update warp visual effects
+    for (let i = this.warpEffects.length - 1; i >= 0; i--) {
+      const fx = this.warpEffects[i];
+      fx.life -= dt;
+      if (fx.life <= 0) {
+        this.warpEffects.splice(i, 1);
+      }
+    }
+
+    // Update dynamic camera system
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, dt);
+  }
+
+  private updateRescueRevive(dt: number): void {
+    for (const target of this.players) {
+      if (!target.downed || target.downedTimer <= 0) continue;
+
+      let rescuerNearby = false;
+      for (const ally of this.players) {
+        if (ally.id === target.id || ally.downed) continue;
+        const dist = Math.hypot(ally.x - target.x, ally.y - target.y);
+        if (dist <= 48) {
+          rescuerNearby = true;
+          break;
+        }
+      }
+
+      if (rescuerNearby) {
+        target.reviveProgress += dt;
+        if (target.reviveProgress >= 1.5) {
+          target.revive();
+          this.sound.play('revive');
+          this.combat.spawnRing(target.x, target.y - 26, 46, target.accentColor, 0.45);
+          this.combat.spawnPopup(target.x, target.y - 68, 'REVIVED!', '#10ffb0', 1.2, 'sync');
+        }
+      } else {
+        target.reviveProgress = Math.max(0, target.reviveProgress - dt * 0.5);
+      }
+    }
+  }
+
+  private findFurthestAliveAlly(player: Player): Player | null {
+    const candidates = this.players.filter((other) => other.id !== player.id && !other.downed);
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.x - a.x);
+    return candidates[0];
+  }
+
+  private cycleWarpTarget(player: Player): void {
+    const count = this.players.length;
+    if (count <= 1) return;
+    let next = (player.warpTargetId + 1) % count;
+    for (let step = 0; step < count; step++) {
+      const candidate = this.players[next];
+      if (candidate && candidate.id !== player.id && !candidate.downed) {
+        player.warpTargetId = candidate.id;
+        return;
+      }
+      next = (next + 1) % count;
+    }
+  }
+
+  private resolveWarpTarget(player: Player): Player | null {
+    const candidates = this.players.filter((other) => other.id !== player.id && !other.downed);
+    if (candidates.length === 0) return null;
+
+    if (this.players.length === 2) {
+      return candidates[0];
+    }
+
+    const explicit = candidates.find((c) => c.id === player.warpTargetId);
+    if (explicit) return explicit;
+
+    // Default: furthest leading alive ally
+    const furthest = this.findFurthestAliveAlly(player);
+    if (furthest) {
+      player.warpTargetId = furthest.id;
+    }
+    return furthest;
+  }
+
+  private performWarp(src: Player, dst: Player, ignoreCooldown: boolean): void {
+    if (!ignoreCooldown && src.warpCooldown > 0) return;
+
+    this.warpEffects.push({
+      x: src.x,
+      y: src.y,
+      accentColor: src.accentColor,
+      life: 0.45,
+      maxLife: 0.45,
+      kind: 'depart',
+    });
+
+    const offsetX = dst.facing * -28;
+    src.x = Math.max(40, Math.min(this.stage.width - 40, dst.x + offsetX));
+    src.y = dst.y - 6;
+    src.facing = dst.facing;
+    src.grantWarpArrival();
+
+    this.warpEffects.push({
+      x: src.x,
+      y: src.y,
+      accentColor: src.accentColor,
+      life: 0.55,
+      maxLife: 0.55,
+      kind: 'arrive',
+    });
+    this.sound.play('warp');
+  }
+
+  private render(): void {
+    const cfg = getStageConfig(this.currentStageId);
+    this.renderer.render(
+      this.ctx,
+      {
+        phase: this.phase,
+        players: this.players,
+        stage: this.stage,
+        viewports: this.camera.getViewports(),
+        cameraLayout: this.camera.getLayout(),
+        cameraZoom: this.camera.getZoom(),
+        hasSaveData: this.hasSaveData(),
+        titleCursor: this.titleCursor,
+        titleConfirmNewGame: this.titleConfirmNewGame,
+        titleConfirmChoice: this.titleConfirmChoice,
+        splitMode: this.splitMode,
+        linkGauge: this.combat.getLinkGauge(),
+        fps: this.fps,
+        time: this.stageTime,
+        warpEffects: this.warpEffects,
+        bossLocked: this.bossLocked,
+        bossGateTriggered: this.bossGateTriggered,
+        bossWarningTimer: this.enemies.bossWarningTimer,
+        unlockedWeapons: this.unlockedWeapons,
+        weaponPickup: this.weaponPickup,
+        weaponBanner: this.weaponBanner,
+        lastAcquiredWeapon: this.lastAcquiredWeapon,
+        currentStageId: this.currentStageId,
+        stageTitle: cfg.title,
+        stageSubtitle: cfg.subtitle,
+        stageTheme: cfg.theme,
+        clearedStages: [...this.campaign.clearedStages],
+        introCleared: this.campaign.introCleared,
+        finalUnlocked: this.campaign.isFinalUnlocked(),
+        stageSelectCursor: this.stageSelectCursor,
+        activeDialogue: this.story.getActiveDialogue(),
+        radioComms: this.story.getRadioComms(),
+        finalCleared: this.campaign.finalCleared,
+        bossName: this.enemies.boss?.bossName ?? cfg.bossName,
+        bossPhase: this.enemies.boss?.phase ?? 1,
+      },
+      this.combat.getRenderData(),
+      this.enemies.enemies,
+      this.enemies.bossWarningTimer,
+    );
+  }
+
+  private emitState(): void {
+    if (this.stateListener) {
+      this.stateListener(this.getState());
+    }
+  }
+
+  private exposeDebugHandle(): void {
+    const handle: GameDebugHandle = {
+      setPhase: (phase: GamePhase) => this.setPhase(phase),
+      setPlayerHero: (playerId: number, heroId: HeroId) => this.setPlayerHero(playerId, heroId),
+      triggerAttack: (playerId?: number, chargeLevel?: 0 | 1 | 2) =>
+        this.triggerAttack(playerId, chargeLevel),
+      triggerLinkBurst: (activatorId?: number) => this.triggerLinkBurst(activatorId),
+      triggerBossGate: () => this.triggerBossGate(),
+      downPlayer: (playerId?: number) => this.downPlayer(playerId),
+      setPlayerCount: (count: number) => this.setPlayerCount(count),
+      setAiEnabled: (enabled: boolean) => this.setAiEnabled(enabled),
+      setSplitMode: (mode: SplitMode) => this.setSplitMode(mode),
+      spreadPlayers: () => this.spreadPlayers(),
+      gatherPlayers: () => this.gatherPlayers(),
+      forceWarp: (fromId?: number, toId?: number) => this.forceWarp(fromId, toId),
+      fillLinkGauge: () => this.fillLinkGauge(),
+      unlockWeapon: (id?: WeaponId) => this.unlockWeapon(id),
+      lockAllWeapons: () => this.lockAllWeapons(),
+      equipWeapon: (playerId: number, id: WeaponId | null) => this.equipWeapon(playerId, id),
+      restartStage: () => this.restartStage(),
+      selectStage: (id: StageId) => this.selectStage(id),
+      unlockAllStages: () => this.unlockAllStages(),
+      skipDialogue: () => this.skipDialogue(),
+      killBoss: () => this.killBoss(),
+      toggleBgm: () => this.toggleBgm(),
+      toggleVoice: () => this.toggleVoice(),
+      getState: () => this.getState(),
+    };
+    window.__GAME__ = handle;
+  }
+}

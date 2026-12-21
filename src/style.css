@@ -1,0 +1,480 @@
+:root {
+  --bg: #050811;
+  --panel: rgba(10, 18, 34, 0.92);
+  --border: rgba(0, 240, 255, 0.28);
+  --cyan: #00f0ff;
+  --emerald: #10ffb0;
+  --amber: #ffb820;
+  --magenta: #ff38c8;
+  --text: #e6f4ff;
+  --muted: #8aa4c2;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle at 50% 25%, #0c172e 0%, #050811 72%);
+  color: var(--text);
+  font-family: 'Segoe UI', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif;
+  overflow: hidden;
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+#debug-bar {
+  width: 100%;
+  max-width: 1280px;
+  min-height: 36px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.08);
+}
+
+.dbg-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dbg-brand {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+  margin-right: 6px;
+  text-shadow: 0 0 8px rgba(0, 240, 255, 0.55);
+}
+
+.dbg-seg {
+  display: inline-flex;
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+#debug-bar button {
+  appearance: none;
+  background: rgba(16, 30, 56, 0.9);
+  color: var(--text);
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.dbg-seg button {
+  border: none;
+  border-right: 1px solid rgba(0, 240, 255, 0.22);
+  border-radius: 0;
+}
+
+.dbg-seg button:last-child {
+  border-right: none;
+}
+
+#debug-bar button:hover {
+  background: rgba(0, 240, 255, 0.18);
+  border-color: var(--cyan);
+}
+
+#debug-bar button.active {
+  background: rgba(0, 240, 255, 0.28);
+  border-color: var(--cyan);
+  color: #ffffff;
+  box-shadow: inset 0 0 8px rgba(0, 240, 255, 0.35);
+}
+
+#debug-bar button.dbg-accent {
+  border-color: rgba(255, 56, 200, 0.55);
+  color: #ffd6f4;
+}
+
+#debug-bar button.dbg-accent:hover {
+  background: rgba(255, 56, 200, 0.22);
+}
+
+#stage-wrap {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: min(100%, calc((100vh - 96px) * 16 / 9));
+  max-height: min(100%, calc((100vw - 24px) * 9 / 16));
+  aspect-ratio: 16 / 9;
+  background: #060b16;
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  border-radius: 4px;
+  box-shadow:
+    0 0 32px rgba(0, 240, 255, 0.14),
+    0 12px 36px rgba(0, 0, 0, 0.65);
+}
+
+#controls-bar {
+  width: 100%;
+  max-width: 1280px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+
+#controls-bar b.p1 {
+  color: var(--cyan);
+}
+
+#controls-bar b.p2 {
+  color: var(--emerald);
+}
+
+#status-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--cyan);
+}
+
+/* Asset Studio Modal Overlay (Phase 5) */
+.asset-studio-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(3, 6, 14, 0.8);
+  backdrop-filter: blur(6px);
+}
+
+.asset-studio-backdrop.hidden {
+  display: none;
+}
+
+.asset-studio-panel {
+  width: min(1040px, 96vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(11, 20, 40, 0.97), rgba(6, 11, 24, 0.98));
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  border-radius: 8px;
+  box-shadow:
+    0 0 42px rgba(0, 240, 255, 0.18),
+    0 20px 60px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+  color: var(--text);
+}
+
+.asset-studio-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.22);
+  background: rgba(14, 28, 54, 0.85);
+}
+
+.asset-studio-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.asset-studio-card {
+  background: rgba(10, 18, 34, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.24);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.asset-studio-card canvas {
+  width: 100%;
+  height: 128px;
+  border-radius: 4px;
+  background-color: #0b1220;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  border: 1px solid rgba(0, 240, 255, 0.2);
+}
+
+.asset-studio-panel button {
+  appearance: none;
+  background: rgba(16, 30, 56, 0.92);
+  color: var(--text);
+  border: 1px solid rgba(0, 240, 255, 0.3);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.asset-studio-panel button:hover {
+  background: rgba(0, 240, 255, 0.2);
+  border-color: var(--cyan);
+}
+
+/* Switch Pro Controller Guide & Live Tester Modal */
+.pad-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(2, 6, 16, 0.78);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.pad-modal-backdrop[hidden] {
+  display: none;
+}
+
+.pad-modal {
+  width: min(760px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: linear-gradient(180deg, rgba(12, 22, 42, 0.98), rgba(6, 12, 24, 0.98));
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.72), 0 0 28px rgba(0, 240, 255, 0.14);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 16px;
+}
+
+.pad-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.24);
+  background: rgba(14, 28, 54, 0.85);
+}
+
+.pad-modal-header h2 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  color: var(--cyan);
+}
+
+.pad-modal-sub {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pad-close-btn {
+  appearance: none;
+  background: rgba(16, 30, 56, 0.92);
+  color: var(--text);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  border-radius: 5px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pad-close-btn:hover {
+  background: rgba(0, 240, 255, 0.2);
+  border-color: var(--cyan);
+}
+
+.pad-section {
+  padding: 0 18px;
+}
+
+.pad-section h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: #cfefff;
+}
+
+.pad-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pad-empty {
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px dashed rgba(0, 240, 255, 0.28);
+  background: rgba(10, 18, 34, 0.7);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pad-card {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(10, 18, 34, 0.92);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pad-card.is-pro {
+  border-color: rgba(16, 255, 176, 0.55);
+  box-shadow: 0 0 14px rgba(16, 255, 176, 0.12);
+}
+
+.pad-card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.pad-slot {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(0, 240, 255, 0.18);
+  color: var(--cyan);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.pad-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(16, 255, 176, 0.16);
+  color: #10ffb0;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pad-meta {
+  color: var(--muted);
+  font-size: 11px;
+  margin-left: auto;
+}
+
+.pad-card-live {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.pad-stick {
+  font-family: Consolas, 'Courier New', monospace;
+  color: #a9d8f5;
+}
+
+.pad-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pad-btn-on {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--cyan);
+  color: #031120;
+  font-weight: 700;
+}
+
+.pad-btn-idle {
+  color: var(--muted);
+}
+
+.pad-map-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 7px;
+}
+
+.pad-map-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(10, 18, 34, 0.85);
+  border: 1px solid rgba(0, 240, 255, 0.18);
+  font-size: 12px;
+}
+
+.pad-map-item kbd {
+  min-width: 72px;
+  text-align: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(20, 42, 74, 0.95);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  color: var(--cyan);
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pad-tip {
+  margin: 0 18px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(255, 184, 32, 0.1);
+  border: 1px solid rgba(255, 184, 32, 0.35);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #ffe9b8;
+}

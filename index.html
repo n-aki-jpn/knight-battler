@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CHROME VANGUARD</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="debug-bar" aria-label="Debug Controls">
+        <div class="dbg-group">
+          <span class="dbg-brand">CHROME VANGUARD</span>
+          <div class="dbg-seg" id="player-count-group">
+            <button data-count="1">1P</button>
+            <button data-count="2" class="active">2P</button>
+            <button data-count="3">3P</button>
+            <button data-count="4">4P</button>
+          </div>
+        </div>
+        <div class="dbg-group">
+          <button id="btn-phase">Select</button>
+          <button id="btn-stages">Stage Select</button>
+          <button id="btn-unlock-all">Unlock All 8</button>
+          <button id="btn-sfx">SFX: ON</button>
+          <button id="btn-bgm">BGM: ON</button>
+          <button id="btn-voice">VOICE: ON</button>
+          <button id="btn-ai">AI: OFF</button>
+          <button id="btn-split">2P Split: V</button>
+          <button id="btn-spread">Spread</button>
+          <button id="btn-gather">Gather</button>
+          <button id="btn-warp">Warp 2P→1P</button>
+          <button id="btn-link">LINK 100%</button>
+          <button id="btn-boss">Boss Gate</button>
+          <button id="btn-down">Down 2P</button>
+          <button id="btn-weapons">Unlock Weapons</button>
+          <button id="btn-pad">PAD: 0</button>
+          <button id="btn-studio" class="dbg-accent">Asset Studio</button>
+        </div>
+      </header>
+
+      <main id="stage-wrap">
+        <canvas id="game-canvas" width="800" height="450"></canvas>
+      </main>
+
+      <footer id="controls-bar">
+        <span><b class="p1">1P</b> A/D移動 Wジャンプ F攻撃 Gダッシュ Rワープ Q切替 E武器 T連携</span>
+        <span><b class="p2">2P</b> ←/→移動 ↑ジャンプ J攻撃 Kダッシュ Uワープ O切替 L武器 I連携</span>
+        <span id="status-readout">MODE: SINGLE | FPS: 60</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
