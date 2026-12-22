@@ -37,7 +37,12 @@ body {
   gap: 8px;
 }
 
-#debug-bar {
+.hidden {
+  display: none !important;
+}
+
+#debug-bar,
+#player-bar {
   width: 100%;
   max-width: 1280px;
   min-height: 36px;
@@ -51,6 +56,31 @@ body {
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 0 18px rgba(0, 240, 255, 0.08);
+}
+
+#player-bar button {
+  appearance: none;
+  background: rgba(16, 30, 56, 0.9);
+  color: var(--text);
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+#player-bar button:hover {
+  background: rgba(0, 240, 255, 0.18);
+  border-color: var(--cyan);
+}
+
+#player-bar button.active {
+  background: rgba(0, 240, 255, 0.28);
+  border-color: var(--cyan);
+  color: #ffffff;
+  box-shadow: inset 0 0 8px rgba(0, 240, 255, 0.35);
 }
 
 .dbg-group {

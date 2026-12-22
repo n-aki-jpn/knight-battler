@@ -500,6 +500,7 @@ export class ChromaKeyProcessor {
 export class AssetManager {
   private entries = new Map<AssetId, InternalAssetEntry>();
   private listeners = new Set<() => void>();
+  private paletteCache = new Map<string, HTMLCanvasElement>();
   private forceFallback = false;
   private initialized = false;
 
@@ -561,6 +562,128 @@ export class AssetManager {
     return entry.processedCanvas;
   }
 
+  /**
+   * Returns a cached hue-shifted variant for 2P (Emerald), 3P (Amber), 4P (Magenta).
+   * Skin tones and low-saturation grays/blacks/whites are preserved.
+   */
+  public getPlayerSprite(id: AssetId, playerSlot: number): HTMLCanvasElement | null {
+    const base = this.getSprite(id);
+    if (!base || playerSlot <= 0) return base;
+    const key = `${id}:${playerSlot}`;
+    const cached = this.paletteCache.get(key);
+    if (cached) return cached;
+
+    const targetHueDeg = playerSlot === 1 ? 152 : playerSlot === 2 ? 38 : 316;
+    const canvas = document.createElement('canvas');
+    canvas.width = base.width;
+    canvas.height = base.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+
+    try {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 16) continue;
+        const r = d[i] / 255;
+        const g = d[i + 1] / 255;
+        const b = d[i + 2] / 255;
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const delta = max - min;
+        if (delta < 0.001) continue;
+        const sat = delta / max;
+        if (sat < 0.18) continue;
+
+        let hue = 0;
+        if (max === r) hue = ((g - b) / delta + 6) % 6;
+        else if (max === g) hue = (b - r) / delta + 2;
+        else hue = (r - g) / delta + 4;
+        hue *= 60;
+
+        // Preserve warm peach skin tones
+        if (hue >= 10 && hue <= 42 && sat < 0.52 && max > 0.55) continue;
+
+        const newHue = ((targetHueDeg + (hue - 195) * 0.25) % 360 + 360) % 360;
+        const newSat = Math.min(1, sat * 1.05);
+        const c = max * newSat;
+        const x = c * (1 - Math.abs(((newHue / 60) % 2) - 1));
+        const m = max - c;
+        let nr = 0;
+        let ng = 0;
+        let nb = 0;
+        if (newHue < 60) [nr, ng, nb] = [c, x, 0];
+        else if (newHue < 120) [nr, ng, nb] = [x, c, 0];
+        else if (newHue < 180) [nr, ng, nb] = [0, c, x];
+        else if (newHue < 240) [nr, ng, nb] = [0, x, c];
+        else if (newHue < 300) [nr, ng, nb] = [x, 0, c];
+        else [nr, ng, nb] = [c, 0, x];
+
+        d[i] = Math.round((nr + m) * 255);
+        d[i + 1] = Math.round((ng + m) * 255);
+        d[i + 2] = Math.round((nb + m) * 255);
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      return base;
+    }
+    this.paletteCache.set(key, canvas);
+    return canvas;
+  }
+
+  /**
+   * Returns a menacing obsidian-indigo & crimson corrupted sprite for Dark Mid-Bosses.
+   */
+  public getDarkSprite(id: AssetId): HTMLCanvasElement | null {
+    const base = this.getSprite(id);
+    if (!base) return null;
+    const key = `${id}:dark`;
+    const cached = this.paletteCache.get(key);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = base.width;
+    canvas.height = base.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+
+    try {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 16) continue;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const isBrightAccent = lum > 155 && Math.max(r, g, b) - Math.min(r, g, b) > 55;
+        if (isBrightAccent) {
+          d[i] = Math.min(255, Math.round(lum * 1.15 + 35));
+          d[i + 1] = Math.round(g * 0.22);
+          d[i + 2] = Math.min(255, Math.round(b * 0.35 + 48));
+        } else {
+          d[i] = Math.min(255, Math.round(r * 0.42 + 28));
+          d[i + 1] = Math.min(255, Math.round(g * 0.26 + 10));
+          d[i + 2] = Math.min(255, Math.round(b * 0.48 + 30));
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      return base;
+    }
+    this.paletteCache.set(key, canvas);
+    return canvas;
+  }
+
+  private clearPaletteCacheFor(id: AssetId): void {
+    const prefix = `${id}:`;
+    for (const k of this.paletteCache.keys()) {
+      if (k.startsWith(prefix)) this.paletteCache.delete(k);
+    }
+  }
+
   public getBg(id: AssetId): HTMLCanvasElement | null {
     if (this.forceFallback) return null;
     const entry = this.entries.get(id);
@@ -597,6 +720,7 @@ export class AssetManager {
     entry.meta.croppedWidth = processed.width;
     entry.meta.croppedHeight = processed.height;
     entry.meta.status = 'loaded';
+    this.clearPaletteCacheFor(id);
     this.notify();
   }
 
@@ -620,6 +744,7 @@ export class AssetManager {
     entry.sourceImage = null;
     entry.meta.croppedWidth = 0;
     entry.meta.croppedHeight = 0;
+    this.clearPaletteCacheFor(id);
     this.notify();
   }
 
@@ -664,6 +789,7 @@ export class AssetManager {
           entry.meta.croppedHeight = img.naturalHeight;
         }
         entry.meta.status = 'loaded';
+        this.clearPaletteCacheFor(id);
         this.notify();
         resolve();
       };

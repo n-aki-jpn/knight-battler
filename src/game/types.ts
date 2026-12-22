@@ -274,6 +274,8 @@ export interface PlayerState {
   maxJumps: number;
   hp: number;
   maxHp: number;
+  lives: number;
+  maxLives: number;
   downed: boolean;
   downedTimer: number;
   reviveProgress: number;
@@ -314,6 +316,8 @@ export interface PlayerSummarySnapshot {
   y: number;
   hp: number;
   maxHp: number;
+  lives: number;
+  maxLives: number;
   downed: boolean;
   warpCooldown: number;
   warpTargetId: number;
@@ -368,6 +372,10 @@ export interface GameSnapshot {
   bgmTrack?: string;
   bgmTrackLabel?: string;
   voiceSpeaking?: boolean;
+  paused?: boolean;
+  pauseCursor?: number;
+  pickups?: StagePickup[];
+  activeMidBoss?: MidBossHudState | null;
 }
 
 export type WeaponId =
@@ -512,13 +520,41 @@ export interface LaserGate {
   damage: number;
 }
 
+export type StageLayout = 'horizontal' | 'climb_elevator' | 'descent';
+
+export type PickupKind = 'hp_small' | 'hp_large' | 'stock_up';
+
+export interface StagePickup {
+  id: number;
+  kind: PickupKind;
+  x: number;
+  y: number;
+  vy: number;
+  age: number;
+  collected: boolean;
+}
+
+export interface MidBossHudState {
+  name: string;
+  hp: number;
+  maxHp: number;
+  accentColor: string;
+}
+
 export interface StageLike {
   stageId: StageId;
+  layout: StageLayout;
   width: number;
   height: number;
   floorY: number;
+  spawnX: number;
+  spawnY: number;
   bossGateX: number;
+  bossGateY: number;
   bossArenaStartX: number;
+  bossArenaMinY: number;
+  bossArenaMaxY: number;
+  bossFloorY: number;
   platforms: Platform[];
   pits: Pit[];
   physics: StagePhysics;
@@ -572,6 +608,15 @@ export interface RenderContextData {
   titleCursor?: 0 | 1;
   titleConfirmNewGame?: boolean;
   titleConfirmChoice?: 0 | 1;
+  paused?: boolean;
+  pauseCursor?: number;
+  pickups?: StagePickup[];
+  connectedPads?: number;
+  hasSwitchPro?: boolean;
+  activeMidBoss?: MidBossHudState | null;
+  bgmEnabled?: boolean;
+  voiceEnabled?: boolean;
+  sfxEnabled?: boolean;
 }
 
 export interface GameDebugHandle {
@@ -598,6 +643,7 @@ export interface GameDebugHandle {
   restartStage: () => void;
   toggleBgm?: () => boolean;
   toggleVoice?: () => boolean;
+  togglePause?: () => void;
   getState: () => GameSnapshot;
 }
 

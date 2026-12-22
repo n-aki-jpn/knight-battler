@@ -54,6 +54,8 @@ export class Player implements PlayerState {
 
   public hp = 100;
   public maxHp = 100;
+  public lives = 3;
+  public readonly maxLives = 5;
   public downed = false;
   public downedTimer = 0;
   public reviveProgress = 0;
@@ -137,6 +139,39 @@ export class Player implements PlayerState {
     this.hp = Math.max(1, Math.round(this.maxHp * 0.5));
     this.invulnTimer = 1.5;
     this.pose = 'idle';
+  }
+
+  public respawnFromStock(x: number, y: number): void {
+    this.lives = Math.max(0, this.lives - 1);
+    this.downed = false;
+    this.downedTimer = 0;
+    this.reviveProgress = 0;
+    this.hp = this.maxHp;
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.invulnTimer = 2.5;
+    this.hoverTimer = 0.25;
+    this.chargeTime = 0;
+    this.lastChargeLevel = 0;
+    this.dashTimer = 0;
+    this.jumpsRemaining = this.maxJumps;
+    this.grounded = false;
+    this.pose = 'idle';
+  }
+
+  public heal(amount: number): number {
+    if (this.downed) return 0;
+    const prev = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    return Math.round(this.hp - prev);
+  }
+
+  public addStock(amount = 1): boolean {
+    if (this.lives >= this.maxLives) return false;
+    this.lives = Math.min(this.maxLives, this.lives + amount);
+    return true;
   }
 
   public update(dt: number, input: InputSnapshot, stage: Stage): PlayerActionEvents {
@@ -381,7 +416,7 @@ export class Player implements PlayerState {
 
     // Pit safety respawn
     if (this.y > stage.height + 90) {
-      const safe = stage.findSafeRespawn(this.x);
+      const safe = stage.findSafeRespawn(this.x, this.y);
       this.x = safe.x;
       this.y = safe.y - 24;
       this.vx = 0;

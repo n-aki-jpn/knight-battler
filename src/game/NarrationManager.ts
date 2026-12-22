@@ -7,16 +7,16 @@ interface SpeakerVoiceProfile {
 }
 
 const SPEAKER_PROFILES: Record<StorySpeaker, SpeakerVoiceProfile> = {
-  narration: { rate: 1.0, pitch: 0.88, volume: 0.95 },
-  hq: { rate: 1.12, pitch: 1.15, volume: 0.92 },
-  ray: { rate: 1.08, pitch: 0.96, volume: 0.95 },
-  axel: { rate: 1.03, pitch: 0.82, volume: 0.95 },
-  iris: { rate: 1.16, pitch: 1.28, volume: 0.95 },
-  kai: { rate: 1.14, pitch: 0.92, volume: 0.95 },
-  aegis: { rate: 0.98, pitch: 0.8, volume: 0.95 },
-  luna: { rate: 1.05, pitch: 1.24, volume: 0.95 },
-  boss: { rate: 0.94, pitch: 0.68, volume: 0.98 },
-  omega: { rate: 0.88, pitch: 0.58, volume: 1.0 },
+  narration: { rate: 1.0, pitch: 0.88, volume: 0.64 },
+  hq: { rate: 1.12, pitch: 1.15, volume: 0.62 },
+  ray: { rate: 1.08, pitch: 0.96, volume: 0.64 },
+  axel: { rate: 1.03, pitch: 0.82, volume: 0.64 },
+  iris: { rate: 1.16, pitch: 1.28, volume: 0.64 },
+  kai: { rate: 1.14, pitch: 0.92, volume: 0.64 },
+  aegis: { rate: 0.98, pitch: 0.8, volume: 0.64 },
+  luna: { rate: 1.05, pitch: 1.24, volume: 0.64 },
+  boss: { rate: 0.94, pitch: 0.68, volume: 0.66 },
+  omega: { rate: 0.88, pitch: 0.58, volume: 0.68 },
 };
 
 const PREFERRED_JA_VOICES = [

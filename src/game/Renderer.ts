@@ -23,6 +23,7 @@ import {
   PlayerState,
   RadioCommsState,
   RenderContextData,
+  StagePickup,
   StageId,
   StageLike,
   StageTheme,
@@ -38,7 +39,7 @@ import { GRID_STAGE_ORDER, getStageConfig } from './StagesCatalog';
 
 export interface EnemyRenderData {
   id: number;
-  kind: 'trooper' | 'drone' | 'boss';
+  kind: 'trooper' | 'drone' | 'shielder' | 'sniper' | 'bomber' | 'charger' | 'miniboss' | 'boss';
   x: number;
   y: number;
   width: number;
@@ -50,6 +51,13 @@ export interface EnemyRenderData {
   hitFlash?: number;
   enraged?: boolean;
   animTime?: number;
+  shieldFront?: boolean;
+  aimTimer?: number;
+  aimTargetX?: number;
+  aimTargetY?: number;
+  chargeState?: 'idle' | 'windup' | 'dash';
+  minibossHeroId?: HeroId;
+  minibossName?: string;
   bossArchetype?: BossArchetype;
   bossName?: string;
   bossColor?: string;
@@ -397,8 +405,8 @@ export class Renderer {
     const jumpId = useJumpSprite ? this.getHeroAssetId(p.heroId, true) : null;
     const idleId = this.getHeroAssetId(p.heroId, false);
     const sprite = !silhouetteOnly
-      ? (jumpId ? this.assetManager?.getSprite(jumpId) : null) ??
-        (idleId ? this.assetManager?.getSprite(idleId) : null)
+      ? (jumpId ? this.assetManager?.getPlayerSprite(jumpId, p.id) : null) ??
+        (idleId ? this.assetManager?.getPlayerSprite(idleId, p.id) : null)
       : null;
     if (!sprite) {
       const scale = targetHeight / HERO_DRAW_HEIGHT;
@@ -578,9 +586,19 @@ export class Renderer {
       this.renderStageClearOverlay(ctx, data);
     }
 
-    // Game Over (All Downed) overlay
+    // Game Over (All Downed & 0 Stocks) overlay
     if (data.phase === 'gameover') {
       this.renderGameOverOverlay(ctx, data);
+    }
+
+    // Active Mid-Boss HP bar (top-center)
+    if (data.activeMidBoss && !data.bossLocked && data.phase === 'playing') {
+      this.renderMidBossBar(ctx, data.activeMidBoss);
+    }
+
+    // Pause Menu overlay
+    if (data.phase === 'playing' && data.paused) {
+      this.renderPauseOverlay(ctx, data);
     }
 
     // Blocking cinematic story cutscene overlay
@@ -650,6 +668,11 @@ export class Renderer {
     // Boss-dropped weapon core pickup
     if (data.weaponPickup) {
       this.renderWeaponPickup(ctx, data.weaponPickup, data.time);
+    }
+
+    // HP & 1UP Stock pickups
+    if (data.pickups && data.pickups.length > 0) {
+      this.renderStagePickups(ctx, data.pickups, data.time);
     }
 
     // Link Burst glowing lines connecting participating players
@@ -854,6 +877,8 @@ export class Renderer {
         maxJumps: 1,
         hp: 100,
         maxHp: 100,
+        lives: 3,
+        maxLives: 5,
         downed: false,
         downedTimer: 0,
         reviveProgress: 0,
@@ -2796,8 +2821,10 @@ export class Renderer {
     // Floor deck markings along ground platforms
     this.renderFloorMarkings(ctx, stage, camX, viewW);
 
-    // Boss Gate Arch at stage.bossGateX
-    if (stage.bossGateX > camX - 180 && stage.bossGateX < camX + viewW + 180) {
+    // Boss Gate Arch (horizontal) or Energy Portal Bar (vertical elevator/descent)
+    if (stage.layout !== 'horizontal') {
+      this.renderVerticalBossGate(ctx, stage.width, stage.bossGateY, time, bossLocked);
+    } else if (stage.bossGateX > camX - 180 && stage.bossGateX < camX + viewW + 180) {
       this.renderBossGate(ctx, stage.bossGateX, stage.floorY, time, bossLocked);
     }
   }
@@ -2933,6 +2960,168 @@ export class Renderer {
         ctx.fillRect(x + 12 + i * 10, stage.floorY + 26, 6, 2);
       }
     }
+    ctx.restore();
+  }
+
+  private renderVerticalBossGate(
+    ctx: CanvasRenderingContext2D,
+    stageW: number,
+    gateY: number,
+    time: number,
+    bossLocked: boolean,
+  ): void {
+    ctx.save();
+    const pulse = 0.55 + 0.45 * Math.sin(time * 5);
+    ctx.fillStyle = bossLocked ? `rgba(255, 45, 90, ${0.42 * pulse})` : `rgba(0, 240, 255, ${0.32 * pulse})`;
+    ctx.fillRect(0, gateY - 8, stageW, 16);
+    ctx.fillStyle = bossLocked ? '#ff4a78' : '#00f0ff';
+    ctx.fillRect(0, gateY - 2, stageW, 4);
+    ctx.font = '900 12px "Consolas", "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(bossLocked ? 'BOSS ARENA LOCKED' : '▲ BOSS GATE ▼', stageW * 0.5, gateY - 14);
+    ctx.restore();
+  }
+
+  private renderStagePickups(ctx: CanvasRenderingContext2D, pickups: StagePickup[], time: number): void {
+    for (const pk of pickups) {
+      const bob = Math.sin(time * 5 + pk.id) * 4;
+      const x = pk.x;
+      const y = pk.y + bob;
+      ctx.save();
+      const color = pk.kind === 'stock_up' ? '#ff70e8' : pk.kind === 'hp_large' ? '#6aff7a' : '#10ffb0';
+      const r = pk.kind === 'hp_small' ? 14 : 18;
+      const glow = ctx.createRadialGradient(x, y, 2, x, y, r + 6);
+      glow.addColorStop(0, `${color}aa`);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#091426';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      if (pk.kind === 'stock_up') {
+        ctx.font = '900 9px "Consolas", "Courier New", monospace';
+        ctx.fillText('1UP', x, y + 0.5);
+      } else {
+        ctx.font = '900 13px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = color;
+        ctx.fillText('+', x, y + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderMidBossBar(
+    ctx: CanvasRenderingContext2D,
+    mb: { name: string; hp: number; maxHp: number; accentColor: string },
+  ): void {
+    const bw = 340;
+    const bh = 12;
+    const bx = (LOGICAL_W - bw) * 0.5;
+    const by = 58;
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 6, 20, 0.86)';
+    this.roundRect(ctx, bx - 6, by - 16, bw + 12, bh + 22, 6);
+    ctx.fill();
+    ctx.strokeStyle = `${mb.accentColor}99`;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.font = '900 9px "Consolas", "Courier New", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = mb.accentColor;
+    ctx.fillText(`MID-BOSS // ${mb.name}`, bx, by - 5);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#e8d8ff';
+    ctx.fillText(`${mb.hp}/${mb.maxHp}`, bx + bw, by - 5);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(bx, by, bw, bh);
+    const ratio = Math.max(0, Math.min(1, mb.hp / Math.max(1, mb.maxHp)));
+    ctx.fillStyle = mb.accentColor;
+    ctx.fillRect(bx, by, bw * ratio, bh);
+    ctx.restore();
+  }
+
+  private renderPauseOverlay(ctx: CanvasRenderingContext2D, data: RenderContextData): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(2, 6, 16, 0.72)';
+    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+    const mx = 200;
+    const my = 96;
+    const mw = 400;
+    const mh = 290;
+    const mg = ctx.createLinearGradient(mx, my, mx, my + mh);
+    mg.addColorStop(0, 'rgba(12, 24, 48, 0.97)');
+    mg.addColorStop(1, 'rgba(6, 12, 28, 0.98)');
+    ctx.fillStyle = mg;
+    this.roundRect(ctx, mx, my, mw, mh, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#00f0ff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 18px "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('PAUSED // 作戦一時中断', LOGICAL_W * 0.5, my + 30);
+
+    const returnLabel = data.introCleared
+      ? 'ステージ選択へ戻る // STAGE SELECT'
+      : 'キャラ選択へ戻る // SQUAD SELECT';
+    const items = [
+      'ゲーム再開 // RESUME',
+      'やり直す // RETRY STAGE',
+      returnLabel,
+      'タイトルへ戻る // TITLE',
+    ];
+    const cursor = data.pauseCursor ?? 0;
+    for (let i = 0; i < items.length; i++) {
+      const sel = i === cursor;
+      const by = 148 + i * 44;
+      ctx.fillStyle = sel ? 'rgba(0, 120, 165, 0.92)' : 'rgba(14, 26, 48, 0.88)';
+      this.roundRect(ctx, 260, by, 280, 36, 6);
+      ctx.fill();
+      ctx.strokeStyle = sel ? '#00f0ff' : 'rgba(0, 240, 255, 0.28)';
+      ctx.lineWidth = sel ? 2 : 1;
+      ctx.stroke();
+      ctx.font = 'bold 12px "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif';
+      ctx.fillStyle = sel ? '#ffffff' : '#c8e4f8';
+      ctx.fillText(sel ? `▶ ${items[i]}` : items[i], LOGICAL_W * 0.5, by + 18);
+    }
+
+    const pills = [
+      { x: 220, label: `BGM:${data.bgmEnabled !== false ? 'ON' : 'OFF'}`, on: data.bgmEnabled !== false },
+      { x: 313, label: `SFX:${data.sfxEnabled !== false ? 'ON' : 'OFF'}`, on: data.sfxEnabled !== false },
+      { x: 406, label: `VOICE:${data.voiceEnabled !== false ? 'ON' : 'OFF'}`, on: data.voiceEnabled !== false },
+      { x: 499, label: `SPLIT:${data.splitMode === 'horizontal' ? 'H' : 'V'}`, on: true },
+    ];
+    for (const pl of pills) {
+      ctx.fillStyle = pl.on ? 'rgba(0, 96, 132, 0.85)' : 'rgba(24, 30, 46, 0.85)';
+      this.roundRect(ctx, pl.x, 340, 85, 28, 5);
+      ctx.fill();
+      ctx.strokeStyle = pl.on ? '#00f0ff' : 'rgba(140, 165, 190, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.font = 'bold 10px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = pl.on ? '#ffffff' : '#94a8bc';
+      ctx.fillText(pl.label, pl.x + 42.5, 354);
+    }
+
+    ctx.font = '10px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = '#8aa8c8';
+    ctx.fillText('↑↓:選択  Enter/B:決定  Esc/P/+:再開', LOGICAL_W * 0.5, my + mh - 12);
     ctx.restore();
   }
 
@@ -3986,6 +4175,129 @@ export class Renderer {
     }
 
     const bossArch: BossArchetype = e.bossArchetype ?? (e.kind === 'boss' ? 'titan' : 'titan');
+    if (e.kind === 'miniboss') {
+      const heroId = e.minibossHeroId ?? 'kai';
+      const heroAsset = this.getHeroAssetId(heroId, false);
+      const darkSprite = heroAsset ? this.assetManager?.getDarkSprite(heroAsset) : null;
+      const tAnim = e.animTime ?? time;
+      const aura = ctx.createRadialGradient(0, -32, 6, 0, -32, 46);
+      aura.addColorStop(0, 'rgba(255, 32, 88, 0.42)');
+      aura.addColorStop(0.55, 'rgba(130, 32, 200, 0.25)');
+      aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, -32, 46, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (darkSprite) {
+        const targetH = 62;
+        const drawW = (darkSprite.width / darkSprite.height) * targetH;
+        ctx.drawImage(darkSprite, -drawW * 0.5, -targetH + Math.sin(tAnim * 6) * 2, drawW, targetH);
+      } else {
+        ctx.fillStyle = '#2a0f2e';
+        ctx.fillRect(-16, -56, 32, 56);
+        ctx.fillStyle = '#ff2858';
+        ctx.fillRect(2, -46, 8, 4);
+      }
+      ctx.restore();
+      ctx.font = '900 9px "Consolas", "Courier New", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff5a88';
+      ctx.fillText(e.minibossName ?? 'DARK RIVAL', 0, -68);
+      ctx.restore();
+      return;
+    }
+
+    if (e.kind === 'shielder') {
+      const trooperSpr = this.assetManager?.getSprite('trooper');
+      if (trooperSpr) {
+        const drawW = (trooperSpr.width / trooperSpr.height) * 56;
+        ctx.drawImage(trooperSpr, -drawW * 0.5, -56, drawW, 56);
+      } else {
+        ctx.fillStyle = '#28405a';
+        ctx.fillRect(-15, -52, 30, 52);
+      }
+      if (e.shieldFront) {
+        ctx.fillStyle = 'rgba(56, 232, 255, 0.36)';
+        ctx.fillRect(14, -56, 8, 54);
+        ctx.strokeStyle = '#66e8ff';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(14, -56, 8, 54);
+      }
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
+    if (e.kind === 'sniper') {
+      ctx.fillStyle = '#2c2236';
+      ctx.fillRect(-12, -38, 24, 38);
+      ctx.fillStyle = '#ff2858';
+      ctx.fillRect(4, -36, 20, 6);
+      ctx.fillStyle = '#ffe0ea';
+      ctx.beginPath();
+      ctx.arc(4, -33, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      if ((e.aimTimer ?? 0) > 0 && e.aimTargetX !== undefined && e.aimTargetY !== undefined) {
+        ctx.strokeStyle = `rgba(255, 40, 88, ${0.45 + 0.45 * Math.sin(time * 28)})`;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, -e.height * 0.68);
+        ctx.lineTo(e.aimTargetX - e.x, e.aimTargetY - e.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (e.kind === 'bomber') {
+      const tAnim = e.animTime ?? time;
+      const by = -20 + Math.sin(tAnim * 4.5) * 4;
+      ctx.fillStyle = '#362c22';
+      this.roundRect(ctx, -20, by - 14, 40, 22, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#ff9618';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = '#ffaa20';
+      ctx.beginPath();
+      ctx.arc(0, by + 9, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
+    if (e.kind === 'charger') {
+      const windup = e.chargeState === 'windup';
+      const dash = e.chargeState === 'dash';
+      if (windup || dash) {
+        const g = ctx.createRadialGradient(0, -24, 4, 0, -24, 34);
+        g.addColorStop(0, windup ? 'rgba(255, 220, 60, 0.5)' : 'rgba(255, 120, 30, 0.5)');
+        g.addColorStop(1, 'rgba(255, 120, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, -24, 34, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = dash ? '#ff7820' : '#4a2824';
+      this.roundRect(ctx, -18, -42, 36, 40, 6);
+      ctx.fill();
+      ctx.fillStyle = '#ffb820';
+      ctx.beginPath();
+      ctx.moveTo(14, -36);
+      ctx.lineTo(28, -28);
+      ctx.lineTo(14, -20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
     const assetId: AssetId =
       e.kind === 'trooper' ? 'trooper' : e.kind === 'drone' ? 'drone' : this.getBossAssetId(bossArch);
     const sprite = this.assetManager?.getSprite(assetId);
@@ -8291,10 +8603,19 @@ export class Renderer {
           ctx.fill();
         }
 
-        // Equipped weapon pill under each 1-screen player card
+        // Equipped weapon pill + Stock pips under each 1-screen player card
         if (p.equippedWeapon || data.unlockedWeapons.length > 0) {
           this.renderWeaponBadgePill(ctx, cx, cy + cardH + 3, p);
         }
+        ctx.save();
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.font = 'bold 9px "Consolas", "Courier New", monospace';
+        const livesColor = p.lives <= 0 ? '#ff5577' : p.lives === 1 ? '#ffb820' : '#a8e8ff';
+        ctx.fillStyle = livesColor;
+        const pips = p.lives > 0 ? '♦'.repeat(Math.min(5, p.lives)) : '0';
+        ctx.fillText(`STOCK ${pips}`, cx + cardW - 6, cy + cardH + 5);
+        ctx.restore();
       }
     }
 

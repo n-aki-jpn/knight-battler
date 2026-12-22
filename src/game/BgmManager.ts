@@ -53,8 +53,8 @@ interface TrackPattern {
   loop?: boolean;
 }
 
-const NORMAL_VOLUME = 0.22;
-const DUCKED_VOLUME = 0.075;
+const NORMAL_VOLUME = 0.46;
+const DUCKED_VOLUME = 0.28;
 const SCHEDULE_AHEAD_SEC = 0.12;
 const SCHEDULER_INTERVAL_MS = 25;
 

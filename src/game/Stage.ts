@@ -12,6 +12,7 @@ import {
   Pit,
   Platform,
   StageId,
+  StageLayout,
   StageLike,
   StagePhysics,
   UpdraftZone,
@@ -27,11 +28,18 @@ const DEFAULT_PHYSICS: StagePhysics = {
 
 export class Stage implements StageLike {
   public stageId: StageId = 'intro';
-  public readonly width = 6400;
-  public readonly height = 720;
-  public readonly floorY = 620;
-  public readonly bossGateX = BOSS_GATE_X; // 5560
-  public readonly bossArenaStartX = 5600;
+  public layout: StageLayout = 'horizontal';
+  public width = 6400;
+  public height = 720;
+  public floorY = 620;
+  public spawnX = 180;
+  public spawnY = 620;
+  public bossGateX = BOSS_GATE_X; // 5560
+  public bossGateY = 0;
+  public bossArenaStartX = 5600;
+  public bossArenaMinY = 0;
+  public bossArenaMaxY = 720;
+  public bossFloorY = 620;
   public readonly platforms: Platform[] = [];
   public readonly pits: Pit[] = [];
   public physics: StagePhysics = { ...DEFAULT_PHYSICS };
@@ -52,8 +60,22 @@ export class Stage implements StageLike {
 
   public buildForStage(config: StageConfig): void {
     this.stageId = config.id;
+    this.layout = config.layout;
     this.physics = { ...config.physics };
     this.icePlatforms = config.id === 'cryo';
+
+    // Default horizontal dimensions
+    this.width = 6400;
+    this.height = 720;
+    this.floorY = 620;
+    this.spawnX = 180;
+    this.spawnY = 620;
+    this.bossGateX = BOSS_GATE_X;
+    this.bossGateY = 0;
+    this.bossArenaStartX = 5600;
+    this.bossArenaMinY = 0;
+    this.bossArenaMaxY = 720;
+    this.bossFloorY = 620;
 
     this.platforms.length = 0;
     this.pits.length = 0;
@@ -100,8 +122,10 @@ export class Stage implements StageLike {
         break;
     }
 
-    // Boss Arena: always 5600..6400 with 3 reachable ledges + center overpass
-    this.addBossArena();
+    // Boss Arena: horizontal stages add 5600..6400 arena automatically; vertical stages build their own summit/trench arena
+    if (this.layout === 'horizontal') {
+      this.addBossArena();
+    }
   }
 
   public update(dt: number, time: number): void {
@@ -171,7 +195,37 @@ export class Stage implements StageLike {
     }
   }
 
-  public findSafeRespawn(x: number): { x: number; y: number } {
+  public getProgressRatio(players: Array<{ x: number; y: number; downed: boolean }>): number {
+    const alive = players.filter((p) => !p.downed);
+    const group = alive.length > 0 ? alive : players;
+    if (group.length === 0) return 0;
+    if (this.layout === 'climb_elevator') {
+      const minY = group.reduce((m, p) => Math.min(m, p.y), this.floorY);
+      return Math.max(0, Math.min(1, (this.spawnY - minY) / Math.max(1, this.spawnY - this.bossGateY)));
+    }
+    if (this.layout === 'descent') {
+      const maxY = group.reduce((m, p) => Math.max(m, p.y), this.spawnY);
+      return Math.max(0, Math.min(1, (maxY - this.spawnY) / Math.max(1, this.bossGateY - this.spawnY)));
+    }
+    const maxX = group.reduce((m, p) => Math.max(m, p.x), 0);
+    return Math.max(0, Math.min(1, maxX / Math.max(1, this.bossGateX)));
+  }
+
+  public findSafeRespawn(x: number, y?: number): { x: number; y: number } {
+    if (this.layout !== 'horizontal') {
+      const curY = y ?? this.spawnY;
+      // Pick closest static platform at or above current position
+      let best: { x: number; y: number; dist: number } | null = null;
+      for (const plat of this.platforms) {
+        if (plat.y < 120 || plat.w < 100) continue;
+        const px = Math.max(plat.x + 36, Math.min(plat.x + plat.w - 36, x));
+        const d = Math.abs(plat.y - curY) + Math.abs(px - x) * 0.25;
+        if (!best || d < best.dist) {
+          best = { x: px, y: plat.y, dist: d };
+        }
+      }
+      return best ? { x: best.x, y: best.y } : { x: this.spawnX, y: this.spawnY };
+    }
     for (const pit of this.pits) {
       if (x >= pit.x - 20 && x <= pit.x + pit.w + 20) {
         return { x: pit.respawnX, y: pit.respawnY };
@@ -581,48 +635,88 @@ export class Stage implements StageLike {
   }
 
   // =========================================================================
-  // 5. GRAVITY — 軌道重力エレベーター (Orbital Elevator, 6400px)
-  // Low gravity, vertical/horizontal elevators, gravity updrafts & bounce pads.
+  // 5. GRAVITY — 軌道重力エレベーター (Ascending Elevator Tower, 1600x2800)
+  // Climb from y=2700 up to the summit boss arena at y=500!
   // =========================================================================
   private buildGravity(): void {
-    const f = this.floorY;
-    this.addSixSectionGround([
-      { x: 860, w: 220 },
-      { x: 1740, w: 240 },
-      { x: 2660, w: 250 },
-      { x: 3620, w: 240 },
-      { x: 4580, w: 240 },
-    ]);
-    this.platforms.push(
-      { x: 260, y: f - 78, w: 170, h: 16, kind: 'elevated', oneWay: true },
-      { x: 490, y: f - 152, w: 210, h: 16, kind: 'bridge', oneWay: true },
-      { x: 1180, y: f - 78, w: 180, h: 16, kind: 'elevated', oneWay: true },
-      { x: 1410, y: f - 150, w: 200, h: 16, kind: 'bridge', oneWay: true },
-      { x: 2090, y: f - 78, w: 190, h: 16, kind: 'elevated', oneWay: true },
-      { x: 2330, y: f - 152, w: 210, h: 16, kind: 'bridge', oneWay: true },
-      { x: 3020, y: f - 78, w: 190, h: 16, kind: 'elevated', oneWay: true },
-      { x: 3260, y: f - 150, w: 210, h: 16, kind: 'bridge', oneWay: true },
-      { x: 3980, y: f - 78, w: 190, h: 16, kind: 'elevated', oneWay: true },
-      { x: 4220, y: f - 152, w: 220, h: 16, kind: 'bridge', oneWay: true },
-      { x: 4940, y: f - 78, w: 200, h: 16, kind: 'elevated', oneWay: true },
-      { x: 5200, y: f - 150, w: 220, h: 16, kind: 'bridge', oneWay: true },
-    );
-    this.addMoving('grav-1', 915, f - 76, 110, 0, 56, 1.4, 0.0);
-    this.addMoving('grav-2', 1800, f - 96, 120, 62, 0, 1.3, 0.7);
-    this.addMoving('grav-3', 2720, f - 88, 120, 0, 64, 1.5, 1.4);
-    this.addMoving('grav-4', 3680, f - 102, 120, 66, 0, 1.3, 2.0);
-    this.addMoving('grav-5', 4640, f - 84, 120, 0, 60, 1.4, 0.5);
+    this.width = 1600;
+    this.height = 2800;
+    this.floorY = 2700;
+    this.spawnX = 280;
+    this.spawnY = 2700;
+    this.bossGateX = 0;
+    this.bossGateY = 580;
+    this.bossArenaStartX = 0;
+    this.bossArenaMinY = 0;
+    this.bossArenaMaxY = 620;
+    this.bossFloorY = 500;
+
+    // Base landing deck
+    this.platforms.push({ x: 0, y: 2700, w: 1600, h: 100, kind: 'ground' });
+
+    // Alternating tower floors climbing bottom (2700) -> summit (500)
+    const tiers: Array<{ y: number; side: 'L' | 'R' | 'C' }> = [
+      { y: 2480, side: 'R' },
+      { y: 2260, side: 'L' },
+      { y: 2040, side: 'R' },
+      { y: 1820, side: 'L' },
+      { y: 1600, side: 'C' }, // Mid-boss battle deck!
+      { y: 1380, side: 'R' },
+      { y: 1160, side: 'L' },
+      { y: 940, side: 'R' },
+      { y: 720, side: 'L' },
+    ];
+    for (const t of tiers) {
+      if (t.side === 'C') {
+        this.platforms.push(
+          { x: 240, y: t.y, w: 1120, h: 22, kind: 'bridge', oneWay: true },
+          { x: 400, y: t.y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 1020, y: t.y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
+        );
+      } else if (t.side === 'R') {
+        this.platforms.push(
+          { x: 640, y: t.y, w: 860, h: 20, kind: 'elevated', oneWay: true },
+          { x: 340, y: t.y + 110, w: 240, h: 16, kind: 'bridge', oneWay: true },
+        );
+      } else {
+        this.platforms.push(
+          { x: 100, y: t.y, w: 860, h: 20, kind: 'elevated', oneWay: true },
+          { x: 1020, y: t.y + 110, w: 240, h: 16, kind: 'bridge', oneWay: true },
+        );
+      }
+    }
+
+    // 4 large staggered vertical elevator platforms!
+    this.addMoving('grav-elev-1', 260, 2320, 260, 0, 260, 0.85, 0.0);
+    this.addMoving('grav-elev-2', 1120, 1900, 260, 0, 280, 0.9, 1.3);
+    this.addMoving('grav-elev-3', 260, 1260, 260, 0, 260, 0.88, 0.7);
+    this.addMoving('grav-elev-4', 1100, 820, 260, 0, 260, 0.92, 2.0);
+
+    // Low-gravity updraft columns + bounce pads for fast vertical flow
     this.updrafts.push(
-      { x: 870, y: f - 260, w: 200, h: 280, liftAccel: 360, kind: 'gravity' },
-      { x: 2670, y: f - 260, w: 230, h: 280, liftAccel: 360, kind: 'gravity' },
-      { x: 4590, y: f - 260, w: 220, h: 280, liftAccel: 360, kind: 'gravity' },
+      { x: 1180, y: 2220, w: 160, h: 480, liftAccel: 380, kind: 'gravity' },
+      { x: 180, y: 1580, w: 160, h: 520, liftAccel: 380, kind: 'gravity' },
+      { x: 1180, y: 740, w: 160, h: 520, liftAccel: 380, kind: 'gravity' },
     );
-    this.addBouncePad(740, f, 54, -770);
-    this.addBouncePad(1640, f, 54, -770);
-    this.addBouncePad(3520, f, 54, -780);
-    this.addBouncePad(5080, f, 54, -760);
-    this.addLaserGate('grav-l1', 2260, f - 240, 18, 240, 4.0, 0.6, 1.0, 1.0, 13);
-    this.addLaserGate('grav-l2', 4150, f - 240, 18, 240, 3.8, 1.5, 1.0, 1.0, 13);
+    this.addBouncePad(920, 2700, 62, -780);
+    this.addBouncePad(460, 2260, 62, -760);
+    this.addBouncePad(1080, 2040, 62, -760);
+    this.addBouncePad(780, 1600, 62, -780);
+    this.addBouncePad(1120, 1380, 62, -760);
+    this.addBouncePad(420, 1160, 62, -760);
+    this.addBouncePad(1080, 940, 62, -760);
+    this.addBouncePad(720, 720, 62, -760);
+
+    this.addLaserGate('grav-l1', 640, 2260, 18, 220, 4.0, 0.6, 1.0, 0.9, 12);
+    this.addLaserGate('grav-l2', 880, 1160, 18, 220, 3.8, 1.5, 1.0, 0.9, 12);
+
+    // Summit Boss Arena (y = 500, x = 0..1600)
+    this.platforms.push(
+      { x: 0, y: 500, w: 1600, h: 28, kind: 'arena' },
+      { x: 260, y: 424, w: 180, h: 16, kind: 'elevated', oneWay: true },
+      { x: 710, y: 354, w: 180, h: 16, kind: 'bridge', oneWay: true },
+      { x: 1160, y: 424, w: 180, h: 16, kind: 'elevated', oneWay: true },
+    );
   }
 
   // =========================================================================
@@ -678,48 +772,78 @@ export class Stage implements StageLike {
   }
 
   // =========================================================================
-  // 7. HYDRO — 深海冷却プラント (Deep-Sea Plant, 6400px)
-  // Buoyant gravity, upward water currents, backflow conveyors & moving barges.
+  // 7. HYDRO — 深海冷却プラント (Descending Abyssal Shaft, 1600x2800)
+  // Descend from upper entry deck (y=280) down to abyssal boss trench (y=2700)!
   // =========================================================================
   private buildHydro(): void {
-    const f = this.floorY;
-    this.addSixSectionGround([
-      { x: 960, w: 180 },
-      { x: 1880, w: 190 },
-      { x: 2820, w: 180 },
-      { x: 3780, w: 190 },
-      { x: 4720, w: 180 },
-    ]);
-    this.platforms.push(
-      { x: 250, y: f - 74, w: 200, h: 16, kind: 'elevated', oneWay: true },
-      { x: 500, y: f - 144, w: 220, h: 16, kind: 'bridge', oneWay: true },
-      { x: 1240, y: f - 76, w: 200, h: 16, kind: 'elevated', oneWay: true },
-      { x: 1500, y: f - 148, w: 240, h: 16, kind: 'bridge', oneWay: true },
-      { x: 2170, y: f - 76, w: 210, h: 16, kind: 'elevated', oneWay: true },
-      { x: 2440, y: f - 148, w: 240, h: 16, kind: 'bridge', oneWay: true },
-      { x: 3120, y: f - 76, w: 210, h: 16, kind: 'elevated', oneWay: true },
-      { x: 3380, y: f - 146, w: 230, h: 16, kind: 'bridge', oneWay: true },
-      { x: 4070, y: f - 76, w: 200, h: 16, kind: 'elevated', oneWay: true },
-      { x: 4330, y: f - 148, w: 240, h: 16, kind: 'bridge', oneWay: true },
-      { x: 5010, y: f - 76, w: 210, h: 16, kind: 'elevated', oneWay: true },
-      { x: 5260, y: f - 146, w: 220, h: 16, kind: 'bridge', oneWay: true },
-    );
+    this.width = 1600;
+    this.height = 2800;
+    this.floorY = 2700;
+    this.spawnX = 280;
+    this.spawnY = 280;
+    this.bossGateX = 0;
+    this.bossGateY = 2280;
+    this.bossArenaStartX = 0;
+    this.bossArenaMinY = 2160;
+    this.bossArenaMaxY = 2800;
+    this.bossFloorY = 2700;
+
+    // Upper entry deck (y = 280) with wide drop shaft on the right
+    this.platforms.push({ x: 0, y: 280, w: 1180, h: 24, kind: 'ground' });
+
+    // Alternating left/right descent decks with wide 340-420px drop openings
+    const layers: Array<{ y: number; leftW: number; rightX: number; crumble?: boolean }> = [
+      { y: 540, leftW: 400, rightX: 780 },
+      { y: 800, leftW: 860, rightX: 1240, crumble: true },
+      { y: 1060, leftW: 380, rightX: 760 },
+      { y: 1320, leftW: 880, rightX: 1260 },
+      { y: 1580, leftW: 0, rightX: 0 }, // Mid-boss cavern floor
+      { y: 1860, leftW: 420, rightX: 800, crumble: true },
+      { y: 2120, leftW: 880, rightX: 1240 },
+    ];
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i];
+      if (L.y === 1580) {
+        this.platforms.push(
+          { x: 180, y: 1580, w: 1080, h: 22, kind: 'bridge', oneWay: true },
+          { x: 340, y: 1504, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 960, y: 1504, w: 180, h: 16, kind: 'elevated', oneWay: true },
+        );
+        continue;
+      }
+      if (L.leftW > 0) {
+        this.platforms.push({ x: 0, y: L.y, w: L.leftW, h: 20, kind: 'elevated', oneWay: true });
+      }
+      if (L.rightX < 1600) {
+        this.platforms.push({ x: L.rightX, y: L.y, w: 1600 - L.rightX, h: 20, kind: 'elevated', oneWay: true });
+      }
+      if (L.crumble) {
+        this.addCrumble(`hydro-c-${i}`, L.leftW + 70, L.y, Math.max(120, L.rightX - L.leftW - 140));
+      }
+    }
+
+    // Backflow conveyors & upward water currents softening descent
+    this.addConveyor(440, 280, 320, 150);
+    this.addConveyor(900, 1060, 320, -145);
+    this.addConveyor(240, 1320, 320, 145);
     this.updrafts.push(
-      { x: 965, y: f - 250, w: 170, h: 270, liftAccel: 440, kind: 'current' },
-      { x: 1885, y: f - 250, w: 180, h: 270, liftAccel: 440, kind: 'current' },
-      { x: 2825, y: f - 250, w: 170, h: 270, liftAccel: 440, kind: 'current' },
-      { x: 3785, y: f - 250, w: 180, h: 270, liftAccel: 440, kind: 'current' },
-      { x: 4725, y: f - 250, w: 170, h: 270, liftAccel: 440, kind: 'current' },
+      { x: 1220, y: 280, w: 300, h: 260, liftAccel: 320, kind: 'current' },
+      { x: 430, y: 1060, w: 300, h: 260, liftAccel: 320, kind: 'current' },
+      { x: 450, y: 1860, w: 320, h: 280, liftAccel: 340, kind: 'current' },
     );
-    this.addMoving('hydro-1', 1000, f - 78, 100, 32, 0, 1.1, 0);
-    this.addMoving('hydro-2', 1925, f - 78, 100, 36, 0, 1.2, 1.5);
-    this.addMoving('hydro-3', 3825, f - 78, 100, 36, 0, 1.2, 0.7);
-    this.addConveyor(420, f, 290, -135);
-    this.addConveyor(2310, f, 320, 150);
-    this.addConveyor(4180, f, 310, -145);
-    this.addBouncePad(1180, f, 52, -770);
-    this.addBouncePad(3060, f, 52, -770);
-    this.addBouncePad(4950, f, 52, -770);
+    this.addMoving('hydro-barge-1', 590, 670, 180, 120, 0, 1.15, 0);
+    this.addMoving('hydro-barge-2', 590, 1990, 180, 120, 0, 1.25, 1.4);
+    this.addBouncePad(960, 540, 56, -720);
+    this.addBouncePad(520, 1320, 56, -720);
+    this.addBouncePad(740, 1580, 56, -740);
+
+    // Abyssal Boss Trench (y = 2700, x = 0..1600)
+    this.platforms.push(
+      { x: 0, y: 2700, w: 1600, h: 100, kind: 'arena' },
+      { x: 260, y: 2624, w: 180, h: 16, kind: 'elevated', oneWay: true },
+      { x: 710, y: 2554, w: 180, h: 16, kind: 'bridge', oneWay: true },
+      { x: 1160, y: 2624, w: 180, h: 16, kind: 'elevated', oneWay: true },
+    );
   }
 
   // =========================================================================

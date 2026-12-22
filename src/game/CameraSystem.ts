@@ -442,6 +442,15 @@ export class CameraSystem {
     stage: StageLike,
     bossLocked: boolean,
   ): { x: number; y: number } {
+    if (bossLocked && stage.layout !== 'horizontal') {
+      const maxX = Math.max(0, stage.width - viewW);
+      const minY = stage.bossArenaMinY;
+      const maxY = Math.max(minY, stage.bossArenaMaxY - viewH);
+      return {
+        x: clamp(x, 0, maxX),
+        y: clamp(y, minY, maxY),
+      };
+    }
     const minX = bossLocked ? stage.bossArenaStartX : 0;
     const maxX = Math.max(minX, stage.width - viewW);
     if (viewH > stage.height) {

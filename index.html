@@ -20,6 +20,7 @@
         </div>
         <div class="dbg-group">
           <button id="btn-phase">Select</button>
+          <button id="btn-pause">Pause</button>
           <button id="btn-stages">Stage Select</button>
           <button id="btn-unlock-all">Unlock All 8</button>
           <button id="btn-sfx">SFX: ON</button>
@@ -36,6 +37,26 @@
           <button id="btn-weapons">Unlock Weapons</button>
           <button id="btn-pad">PAD: 0</button>
           <button id="btn-studio" class="dbg-accent">Asset Studio</button>
+        </div>
+      </header>
+
+      <header id="player-bar" class="hidden" aria-label="Game Controls">
+        <div class="dbg-group">
+          <span class="dbg-brand">CHROME VANGUARD</span>
+          <div class="dbg-seg" id="player-count-group-pub">
+            <button data-count="1">1P</button>
+            <button data-count="2" class="active">2P</button>
+            <button data-count="3">3P</button>
+            <button data-count="4">4P</button>
+          </div>
+        </div>
+        <div class="dbg-group">
+          <button id="btn-pause-pub">Pause</button>
+          <button id="btn-sfx-pub">SFX: ON</button>
+          <button id="btn-bgm-pub">BGM: ON</button>
+          <button id="btn-voice-pub">VOICE: ON</button>
+          <button id="btn-split-pub">2P Split: V</button>
+          <button id="btn-pad-pub">PAD: 0</button>
         </div>
       </header>
 

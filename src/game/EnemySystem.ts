@@ -4,13 +4,22 @@ import {
   BOSS_DRAW_HEIGHT,
   BossArchetype,
   ENEMY_DRAW_HEIGHT,
+  HeroId,
   PlayerState,
   Rect,
   StageLike,
   WeaponId,
 } from './types';
 
-export type EnemyKind = 'trooper' | 'drone' | 'boss';
+export type EnemyKind =
+  | 'trooper'
+  | 'drone'
+  | 'shielder'
+  | 'sniper'
+  | 'bomber'
+  | 'charger'
+  | 'miniboss'
+  | 'boss';
 
 export type BossPattern = 'idle' | 'gatling' | 'missiles' | 'stomp' | 'barrage' | 'dash';
 
@@ -25,9 +34,11 @@ export interface Enemy extends CombatEnemyTarget {
   height: number;
   hp: number;
   maxHp: number;
+  baseMaxHp: number;
   facing: 1 | -1;
   active: boolean;
   dead: boolean;
+  targetable: boolean;
   hitFlashTimer: number;
   spawnX: number;
   spawnY: number;
@@ -37,6 +48,16 @@ export interface Enemy extends CombatEnemyTarget {
   animTime: number;
   hoverBaseY: number;
   hoverPhase: number;
+  /** New enemy-type fields */
+  shieldFront?: boolean;
+  aimTimer?: number;
+  aimTargetX?: number;
+  aimTargetY?: number;
+  chargeState?: 'idle' | 'windup' | 'dash';
+  chargeTimer?: number;
+  /** Dark Rival Mid-Boss fields */
+  minibossHeroId?: HeroId;
+  minibossName?: string;
   /** Boss-specific AI & theme fields */
   enraged?: boolean;
   bossPattern?: BossPattern;
@@ -63,6 +84,7 @@ export interface EnemyUpdateResult {
   bossJustDefeated: boolean;
   bossPhase2JustTriggered: boolean;
   enemyKilledCount: number;
+  killedEnemies: Array<{ kind: EnemyKind; x: number; y: number }>;
 }
 
 export interface EnemyRenderData {
@@ -90,6 +112,28 @@ export class EnemySystem {
   private stage: StageLike;
   private stageConfig: StageConfig;
   private killedThisTick = 0;
+  private killedEnemiesThisTick: Array<{ kind: EnemyKind; x: number; y: number }> = [];
+  private playerCount = 2;
+
+  private getBossHpMultiplier(count: number): number {
+    const table = [1.0, 1.55, 2.1, 2.65];
+    return table[Math.max(0, Math.min(3, Math.floor(count) - 1))];
+  }
+
+  public setPlayerCountScaling(count: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.floor(count)));
+    if (this.playerCount === clamped) return;
+    this.playerCount = clamped;
+    const mult = this.getBossHpMultiplier(clamped);
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      if (e.kind === 'boss' || e.kind === 'miniboss') {
+        const ratio = e.maxHp > 0 ? e.hp / e.maxHp : 1;
+        e.maxHp = Math.round(e.baseMaxHp * mult);
+        e.hp = Math.max(1, Math.min(e.maxHp, Math.round(e.maxHp * ratio)));
+      }
+    }
+  }
 
   constructor(stage: StageLike, config?: StageConfig) {
     this.stage = stage;
@@ -105,6 +149,9 @@ export class EnemySystem {
 
   public releaseBossIntro(): void {
     this.bossIntroPending = false;
+    if (this.boss && !this.boss.dead && this.bossLocked) {
+      this.boss.targetable = true;
+    }
   }
 
   public reset(): void {
@@ -138,50 +185,210 @@ export class EnemySystem {
   }
 
   private populateStage(): void {
-    const f = this.stage.floorY;
     const cfg = this.stageConfig;
     const s = cfg.enemyHpScale;
+
+    if (this.stage.layout === 'climb_elevator') {
+      this.populateClimbElevator(cfg, s);
+      return;
+    }
+    if (this.stage.layout === 'descent') {
+      this.populateDescent(cfg, s);
+      return;
+    }
+
+    const f = this.stage.floorY;
     const xShift = ((cfg.layoutSeed % 3) - 1) * 18;
 
     // Section 1: Introductory patrol (x = 600..940)
     this.addTrooper(640 + xShift, f, 540, 820, s);
     this.addDrone(790, f - 135, 650, 920, s);
-    this.addTrooper(900 - xShift, f - 146, 810, 990, s);
+    this.addShielder(900 - xShift, f - 146, 810, 990, s);
 
     // Section 2: Multi-tier engagement (x = 1220..1860)
     this.addTrooper(1260 + xShift, f, 1140, 1420, s);
-    this.addDrone(1410, f - 150, 1260, 1590, s);
-    this.addTrooper(1560, f - 148, 1440, 1690, s);
-    this.addTrooper(1730 - xShift, f, 1600, 1860, s);
+    this.addBomber(1410, f - 165, 1260, 1590, s);
+    this.addSniper(1560, f - 148, 1440, 1690, s);
+    this.addCharger(1730 - xShift, f, 1600, 1860, s);
 
     // Section 3: High-speed skyway (x = 2080..2740)
     this.addDrone(2120, f - 140, 2000, 2320, s);
-    this.addTrooper(2260 + xShift, f, 2120, 2420, s);
-    this.addTrooper(2480, f - 148, 2350, 2610, s);
-    this.addDrone(2620, f - 132, 2480, 2760, s);
+    this.addShielder(2260 + xShift, f, 2120, 2420, s);
+    this.addSniper(2480, f - 148, 2350, 2610, s);
+    this.addBomber(2620, f - 155, 2480, 2760, s);
 
-    // Section 4: Mid-stage gauntlet (x = 2940..3660)
-    this.addTrooper(3000 + xShift, f, 2880, 3180, s);
-    this.addDrone(3140, f - 155, 2980, 3300, s);
-    this.addTrooper(3320, f - 146, 3190, 3450, s);
-    this.addTrooper(3480 - xShift, f, 3350, 3620, s);
-    this.addDrone(3600, f - 138, 3460, 3740, s);
+    // Section 4: Mid-stage gauntlet + Dark Rival Mid-Boss!
+    if (cfg.midBossHero && cfg.midBossName) {
+      this.addMidBoss(3260, f, 2940, 3580, cfg.midBossHero, cfg.midBossName, s);
+      this.addDrone(3060, f - 158, 2960, 3260, s);
+    } else {
+      this.addTrooper(3000 + xShift, f, 2880, 3180, s);
+      this.addDrone(3140, f - 155, 2980, 3300, s);
+      this.addCharger(3320, f - 146, 3190, 3450, s);
+      this.addShielder(3480 - xShift, f, 3350, 3620, s);
+      this.addBomber(3600, f - 152, 3460, 3740, s);
+    }
 
     // Section 5: Upper citadel / reactor run (x = 3920..4620)
-    this.addTrooper(3960 + xShift, f, 3840, 4120, s);
-    this.addDrone(4140, f - 150, 3980, 4300, s);
-    this.addTrooper(4320, f - 146, 4190, 4460, s);
-    this.addTrooper(4520 - xShift, f, 4380, 4660, s);
+    this.addCharger(3960 + xShift, f, 3840, 4120, s);
+    this.addBomber(4140, f - 160, 3980, 4300, s);
+    this.addSniper(4320, f - 146, 4190, 4460, s);
+    this.addShielder(4520 - xShift, f, 4380, 4660, s);
 
     // Section 6: Pre-boss vanguard (x = 4860..5400)
     this.addDrone(4900, f - 142, 4760, 5080, s);
     this.addTrooper(5080 + xShift, f, 4950, 5240, s);
-    this.addTrooper(5290, f, 5160, 5420, s);
-    this.addDrone(5380, f - 132, 5220, 5480, s);
+    this.addCharger(5290, f, 5160, 5420, s);
+    this.addBomber(5380, f - 148, 5220, 5480, s);
 
     // Stage Boss inside boss arena (x = 6160 = bossArenaStartX + 560)
-    this.boss = this.createBoss(this.stage.bossArenaStartX + 560, f, cfg);
+    this.boss = this.createBoss(this.stage.bossArenaStartX + 560, this.stage.bossFloorY, cfg);
     this.enemies.push(this.boss);
+  }
+
+  private populateClimbElevator(cfg: StageConfig, s: number): void {
+    // Ascending tower enemies aligned on tiers y=2480..720
+    this.addTrooper(860, 2480, 680, 1180, s);
+    this.addDrone(540, 2320, 300, 900, s);
+    this.addShielder(520, 2260, 220, 860, s);
+    this.addBomber(1040, 2100, 740, 1340, s);
+    this.addSniper(980, 2040, 680, 1360, s);
+    this.addCharger(500, 1820, 180, 840, s);
+    if (cfg.midBossHero && cfg.midBossName) {
+      this.addMidBoss(820, 1600, 320, 1280, cfg.midBossHero, cfg.midBossName, s);
+    }
+    this.addShielder(980, 1380, 680, 1380, s);
+    this.addBomber(520, 1220, 220, 880, s);
+    this.addSniper(460, 1160, 180, 840, s);
+    this.addCharger(980, 940, 680, 1360, s);
+    this.addDrone(760, 780, 320, 1120, s);
+    this.addTrooper(480, 720, 180, 840, s);
+
+    // Summit Boss Arena (y = 500)
+    this.boss = this.createBoss(1180, this.stage.bossFloorY, cfg);
+    this.enemies.push(this.boss);
+  }
+
+  private populateDescent(cfg: StageConfig, s: number): void {
+    // Descending shaft enemies aligned on layers y=280..2120
+    this.addTrooper(720, 280, 480, 1020, s);
+    this.addDrone(1060, 440, 760, 1420, s);
+    this.addShielder(1120, 540, 820, 1480, s);
+    this.addSniper(560, 800, 160, 820, s);
+    this.addBomber(980, 960, 620, 1320, s);
+    this.addCharger(1140, 1060, 800, 1480, s);
+    this.addTrooper(620, 1320, 240, 840, s);
+    if (cfg.midBossHero && cfg.midBossName) {
+      this.addMidBoss(780, 1580, 260, 1180, cfg.midBossHero, cfg.midBossName, s);
+    }
+    this.addShielder(1140, 1860, 840, 1480, s);
+    this.addBomber(640, 2000, 300, 1040, s);
+    this.addSniper(540, 2120, 180, 820, s);
+
+    // Abyssal Boss Trench (y = 2700)
+    this.boss = this.createBoss(1180, this.stage.bossFloorY, cfg);
+    this.enemies.push(this.boss);
+  }
+
+  private addShielder(x: number, y: number, minX: number, maxX: number, hpScale = 1): Enemy {
+    const enemy = this.createEnemyBase({
+      kind: 'shielder',
+      x,
+      y,
+      width: 38,
+      height: ENEMY_DRAW_HEIGHT + 2,
+      hp: Math.round(135 * hpScale),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
+      fireCooldown: 2.1 + Math.random() * 0.7,
+    });
+    enemy.shieldFront = true;
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private addSniper(x: number, y: number, minX: number, maxX: number, hpScale = 1): Enemy {
+    const enemy = this.createEnemyBase({
+      kind: 'sniper',
+      x,
+      y,
+      width: 34,
+      height: 48,
+      hp: Math.round(70 * hpScale),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
+      fireCooldown: 1.5 + Math.random() * 0.6,
+    });
+    enemy.aimTimer = 0;
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private addBomber(x: number, y: number, minX: number, maxX: number, hpScale = 1): Enemy {
+    const enemy = this.createEnemyBase({
+      kind: 'bomber',
+      x,
+      y,
+      width: 44,
+      height: 38,
+      hp: Math.round(80 * hpScale),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
+      fireCooldown: 1.9 + Math.random() * 0.6,
+    });
+    enemy.hoverBaseY = y;
+    enemy.hoverPhase = Math.random() * Math.PI * 2;
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private addCharger(x: number, y: number, minX: number, maxX: number, hpScale = 1): Enemy {
+    const enemy = this.createEnemyBase({
+      kind: 'charger',
+      x,
+      y,
+      width: 40,
+      height: 48,
+      hp: Math.round(95 * hpScale),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
+      fireCooldown: 1.2 + Math.random() * 0.5,
+    });
+    enemy.chargeState = 'idle';
+    enemy.chargeTimer = 0;
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private addMidBoss(
+    x: number,
+    y: number,
+    minX: number,
+    maxX: number,
+    heroId: HeroId,
+    name: string,
+    hpScale = 1,
+  ): Enemy {
+    const baseHp = Math.round(420 * hpScale);
+    const mult = this.getBossHpMultiplier(this.playerCount);
+    const enemy = this.createEnemyBase({
+      kind: 'miniboss',
+      x,
+      y,
+      width: 44,
+      height: 62,
+      hp: Math.round(baseHp * mult),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
+      fireCooldown: 1.0,
+    });
+    enemy.baseMaxHp = baseHp;
+    enemy.minibossHeroId = heroId;
+    enemy.minibossName = name;
+    enemy.bossColor = '#ff2858';
+    enemy.bossGlow = '#c850ff';
+    this.enemies.push(enemy);
+    return enemy;
   }
 
   private addTrooper(x: number, y: number, minX: number, maxX: number, hpScale = 1): Enemy {
@@ -220,17 +427,22 @@ export class EnemySystem {
 
   private createBoss(x: number, y: number, cfg: StageConfig): Enemy {
     const isFinal = cfg.id === 'final';
+    const mult = this.getBossHpMultiplier(this.playerCount);
+    const minX = this.stage.layout === 'horizontal' ? this.stage.bossArenaStartX + 120 : 160;
+    const maxX = this.stage.width - 140;
     const boss = this.createEnemyBase({
       kind: 'boss',
       x,
       y,
       width: isFinal ? 124 : 112,
       height: isFinal ? BOSS_DRAW_HEIGHT + 12 : BOSS_DRAW_HEIGHT,
-      hp: cfg.bossHp,
-      patrolMinX: this.stage.bossArenaStartX + 120,
-      patrolMaxX: this.stage.width - 120,
+      hp: Math.round(cfg.bossHp * mult),
+      patrolMinX: minX,
+      patrolMaxX: maxX,
       fireCooldown: 1.25,
     });
+    boss.baseMaxHp = cfg.bossHp;
+    boss.targetable = false; // CRITICAL: immune & untargetable until bossLocked && !bossIntroPending
     boss.enraged = false;
     boss.bossPattern = 'gatling';
     boss.bossPatternTimer = 2.6;
@@ -267,9 +479,11 @@ export class EnemySystem {
       height: opts.height,
       hp: opts.hp,
       maxHp: opts.hp,
+      baseMaxHp: opts.hp,
       facing: -1,
       active: false,
       dead: false,
+      targetable: true,
       hitFlashTimer: 0,
       spawnX: opts.x,
       spawnY: opts.y,
@@ -281,11 +495,14 @@ export class EnemySystem {
       hoverPhase: 0,
       takeDamage: (amount: number) => {
         if (enemy.dead) return false;
+        // CRITICAL: Boss cannot be damaged before appearing & completing intro cutscene
+        if (enemy.kind === 'boss' && (!this.bossLocked || this.bossIntroPending)) return false;
         enemy.hp = Math.max(0, enemy.hp - amount);
         enemy.hitFlashTimer = 0.11;
         if (enemy.hp <= 0) {
           enemy.dead = true;
           this.killedThisTick += 1;
+          this.killedEnemiesThisTick.push({ kind: enemy.kind, x: enemy.x, y: enemy.y });
           return true;
         }
         return false;
@@ -301,6 +518,7 @@ export class EnemySystem {
     combat: CombatSystem,
   ): EnemyUpdateResult {
     this.killedThisTick = 0;
+    this.killedEnemiesThisTick = [];
     let bossGateJustTriggered = false;
     let bossMergeEvent: BossMergeEvent | null = null;
     let bossJustDefeated = false;
@@ -308,9 +526,13 @@ export class EnemySystem {
 
     const alivePlayers = players.filter((p) => !p.downed);
 
-    // 1. Boss gate detection (any alive player reaching bossGateX triggers countdown)
+    // 1. Boss gate detection (horizontal, ascending elevator, or descending shaft)
     if (!this.bossGateTriggered && !this.bossLocked && !this.bossDefeated) {
-      const crossed = alivePlayers.some((p) => p.x >= this.stage.bossGateX);
+      const crossed = alivePlayers.some((p) => {
+        if (this.stage.layout === 'climb_elevator') return p.y <= this.stage.bossGateY;
+        if (this.stage.layout === 'descent') return p.y >= this.stage.bossGateY;
+        return p.x >= this.stage.bossGateX;
+      });
       if (crossed) {
         this.bossGateTriggered = true;
         this.bossWarningTimer = BOSS_WARNING_DURATION;
@@ -324,11 +546,20 @@ export class EnemySystem {
       if (this.bossWarningTimer <= 0) {
         const teleportPlayers: Array<{ playerId: number; x: number; y: number }> = [];
         players.forEach((p, idx) => {
-          if (p.x < this.stage.bossGateX) {
+          const needsWarp =
+            this.stage.layout === 'climb_elevator'
+              ? p.y > this.stage.bossFloorY + 60
+              : this.stage.layout === 'descent'
+                ? p.y < this.stage.bossFloorY - 220
+                : p.x < this.stage.bossGateX;
+          if (needsWarp) {
             teleportPlayers.push({
               playerId: p.id,
-              x: this.stage.bossArenaStartX + 90 + idx * 35,
-              y: this.stage.floorY,
+              x:
+                this.stage.layout === 'horizontal'
+                  ? this.stage.bossArenaStartX + 90 + idx * 35
+                  : 240 + idx * 52,
+              y: this.stage.bossFloorY,
             });
           }
         });
@@ -336,6 +567,7 @@ export class EnemySystem {
         this.bossIntroPending = true;
         if (this.boss && !this.boss.dead) {
           this.boss.active = true;
+          this.boss.targetable = false;
         }
         bossMergeEvent = {
           teleportPlayers,
@@ -379,10 +611,24 @@ export class EnemySystem {
       enemy.animTime += dt;
       const target = this.findNearestPlayer(enemy.x, enemy.y - enemy.height * 0.5, alivePlayers);
 
+      if (enemy.kind === 'boss') {
+        enemy.targetable = this.bossLocked && !this.bossIntroPending && !enemy.dead;
+      }
+
       if (enemy.kind === 'trooper') {
         this.updateTrooper(dt, enemy, target, combat);
       } else if (enemy.kind === 'drone') {
         this.updateDrone(dt, enemy, target, combat);
+      } else if (enemy.kind === 'shielder') {
+        this.updateShielder(dt, enemy, target, combat);
+      } else if (enemy.kind === 'sniper') {
+        this.updateSniper(dt, enemy, target, combat);
+      } else if (enemy.kind === 'bomber') {
+        this.updateBomber(dt, enemy, target, combat);
+      } else if (enemy.kind === 'charger') {
+        this.updateCharger(dt, enemy, target, combat);
+      } else if (enemy.kind === 'miniboss') {
+        this.updateMidBoss(dt, enemy, target, combat);
       } else if (enemy.kind === 'boss') {
         if (this.updateBoss(dt, enemy, target, combat)) {
           bossPhase2JustTriggered = true;
@@ -396,7 +642,283 @@ export class EnemySystem {
       bossJustDefeated,
       bossPhase2JustTriggered,
       enemyKilledCount: this.killedThisTick,
+      killedEnemies: this.killedEnemiesThisTick,
     };
+  }
+
+  private updateShielder(
+    dt: number,
+    enemy: Enemy,
+    target: PlayerState | null,
+    combat: CombatSystem,
+  ): void {
+    const speed = 38;
+    if (target) {
+      const dx = target.x - enemy.x;
+      if (Math.abs(dx) > 40) {
+        enemy.facing = dx >= 0 ? 1 : -1;
+      }
+      if (Math.abs(dx) > 160 && Math.abs(dx) < 460) {
+        enemy.vx = enemy.facing * speed;
+      } else {
+        enemy.vx *= 0.8;
+      }
+    }
+    enemy.x = Math.max(enemy.patrolMinX, Math.min(enemy.patrolMaxX, enemy.x + enemy.vx * dt));
+    enemy.fireCooldown -= dt;
+    if (target && enemy.fireCooldown <= 0 && Math.abs(target.x - enemy.x) < 440) {
+      combat.spawnEnemyProjectile({
+        ownerId: enemy.id,
+        x: enemy.x + enemy.facing * 24,
+        y: enemy.y - enemy.height * 0.55,
+        vx: enemy.facing * 240,
+        vy: 0,
+        kind: 'enemy_orb',
+        width: 16,
+        height: 16,
+        damage: 13,
+        life: 2.2,
+        color: '#38e8ff',
+      });
+      enemy.fireCooldown = 2.3 + Math.random() * 0.6;
+    }
+  }
+
+  private updateSniper(
+    dt: number,
+    enemy: Enemy,
+    target: PlayerState | null,
+    combat: CombatSystem,
+  ): void {
+    if (!target) return;
+    const dx = target.x - enemy.x;
+    const dy = target.y - target.height * 0.5 - (enemy.y - enemy.height * 0.68);
+    const dist = Math.hypot(dx, dy);
+    enemy.facing = dx >= 0 ? 1 : -1;
+
+    if ((enemy.aimTimer ?? 0) > 0) {
+      enemy.aimTimer = (enemy.aimTimer ?? 0) - dt;
+      enemy.aimTargetX = target.x;
+      enemy.aimTargetY = target.y - target.height * 0.5;
+      if (enemy.aimTimer <= 0 && dist > 1) {
+        const speed = 560;
+        combat.spawnEnemyProjectile({
+          ownerId: enemy.id,
+          x: enemy.x + enemy.facing * 18,
+          y: enemy.y - enemy.height * 0.68,
+          vx: (dx / dist) * speed,
+          vy: (dy / dist) * speed,
+          kind: 'enemy_laser',
+          width: 34,
+          height: 6,
+          damage: 14,
+          life: 1.6,
+          color: '#ff2858',
+        });
+        enemy.fireCooldown = 2.4 + Math.random() * 0.7;
+      }
+      return;
+    }
+
+    enemy.fireCooldown -= dt;
+    if (enemy.fireCooldown <= 0 && dist < 560) {
+      enemy.aimTimer = 0.72;
+      enemy.aimTargetX = target.x;
+      enemy.aimTargetY = target.y - target.height * 0.5;
+    }
+  }
+
+  private updateBomber(
+    dt: number,
+    enemy: Enemy,
+    target: PlayerState | null,
+    combat: CombatSystem,
+  ): void {
+    const speed = 105;
+    enemy.hoverPhase += dt * 2.6;
+    enemy.y = enemy.hoverBaseY + Math.sin(enemy.hoverPhase) * 16;
+    enemy.x += enemy.facing * speed * dt;
+    if (enemy.x <= enemy.patrolMinX) {
+      enemy.x = enemy.patrolMinX;
+      enemy.facing = 1;
+    } else if (enemy.x >= enemy.patrolMaxX) {
+      enemy.x = enemy.patrolMaxX;
+      enemy.facing = -1;
+    }
+
+    enemy.fireCooldown -= dt;
+    if (target && enemy.fireCooldown <= 0 && Math.abs(target.x - enemy.x) < 170 && target.y >= enemy.y - 40) {
+      combat.spawnEnemyProjectile({
+        ownerId: enemy.id,
+        x: enemy.x,
+        y: enemy.y + 4,
+        vx: (Math.random() - 0.5) * 40,
+        vy: 230,
+        kind: 'enemy_missile',
+        width: 14,
+        height: 18,
+        damage: 15,
+        life: 1.9,
+        color: '#ff9618',
+      });
+      enemy.fireCooldown = 2.0 + Math.random() * 0.5;
+    }
+  }
+
+  private updateCharger(
+    dt: number,
+    enemy: Enemy,
+    target: PlayerState | null,
+    combat: CombatSystem,
+  ): void {
+    const state = enemy.chargeState ?? 'idle';
+    if (state === 'windup') {
+      enemy.chargeTimer = (enemy.chargeTimer ?? 0) - dt;
+      enemy.vx = 0;
+      if (enemy.chargeTimer <= 0) {
+        enemy.chargeState = 'dash';
+        enemy.chargeTimer = 0.65;
+        combat.spawnRing(enemy.x, enemy.y - 24, 24, '#ffb820', 0.25);
+      }
+    } else if (state === 'dash') {
+      enemy.chargeTimer = (enemy.chargeTimer ?? 0) - dt;
+      enemy.x = Math.max(enemy.patrolMinX, Math.min(enemy.patrolMaxX, enemy.x + enemy.facing * 290 * dt));
+      if (target && Math.abs(target.x - enemy.x) < 28 && Math.abs(target.y - enemy.y) < 36) {
+        if (!target.downed && target.invulnTimer <= 0) {
+          target.hp = Math.max(0, target.hp - 14);
+          target.invulnTimer = 0.65;
+          if (target.hp <= 0) {
+            target.downed = true;
+            target.downedTimer = 15;
+            target.reviveProgress = 0;
+          }
+          combat.spawnPopup(target.x, target.y - 54, '-14', '#ffb820', 0.95, 'damage');
+        }
+      }
+      if (enemy.chargeTimer <= 0) {
+        enemy.chargeState = 'idle';
+        enemy.fireCooldown = 1.6;
+      }
+    } else {
+      enemy.fireCooldown -= dt;
+      if (target) {
+        enemy.facing = target.x >= enemy.x ? 1 : -1;
+        if (enemy.fireCooldown <= 0 && Math.abs(target.x - enemy.x) < 380 && Math.abs(target.y - enemy.y) < 90) {
+          enemy.chargeState = 'windup';
+          enemy.chargeTimer = 0.45;
+          return;
+        }
+      }
+      enemy.x += enemy.facing * 52 * dt;
+      if (enemy.x <= enemy.patrolMinX) {
+        enemy.x = enemy.patrolMinX;
+        enemy.facing = 1;
+      } else if (enemy.x >= enemy.patrolMaxX) {
+        enemy.x = enemy.patrolMaxX;
+        enemy.facing = -1;
+      }
+    }
+  }
+
+  private updateMidBoss(
+    dt: number,
+    enemy: Enemy,
+    target: PlayerState | null,
+    combat: CombatSystem,
+  ): void {
+    if (!target) return;
+    const dx = target.x - enemy.x;
+    const dist = Math.abs(dx);
+    enemy.facing = dx >= 0 ? 1 : -1;
+
+    // Agile shadow-rival weave movement
+    const desiredSpeed = enemy.minibossHeroId === 'kai' ? 175 : enemy.minibossHeroId === 'aegis' ? 105 : 135;
+    if (dist > 150 && dist < 560) {
+      enemy.x = Math.max(enemy.patrolMinX, Math.min(enemy.patrolMaxX, enemy.x + enemy.facing * desiredSpeed * dt));
+    } else if (dist < 85) {
+      enemy.x = Math.max(enemy.patrolMinX, Math.min(enemy.patrolMaxX, enemy.x - enemy.facing * desiredSpeed * 0.65 * dt));
+    }
+
+    enemy.fireCooldown -= dt;
+    if (enemy.fireCooldown <= 0 && dist < 580) {
+      const hero = enemy.minibossHeroId ?? 'kai';
+      const muzzleX = enemy.x + enemy.facing * 24;
+      const muzzleY = enemy.y - enemy.height * 0.56;
+      if (hero === 'kai') {
+        // 3-way crimson shadow kunai spread
+        for (const vy of [-95, 0, 95]) {
+          combat.spawnEnemyProjectile({
+            ownerId: enemy.id,
+            x: muzzleX,
+            y: muzzleY,
+            vx: enemy.facing * 360,
+            vy,
+            kind: 'enemy_laser',
+            width: 24,
+            height: 7,
+            damage: 13,
+            life: 1.8,
+            color: '#ff2858',
+          });
+        }
+        enemy.fireCooldown = 1.25;
+      } else if (hero === 'aegis') {
+        // Heavy twin barrier orbs
+        combat.spawnEnemyProjectile({
+          ownerId: enemy.id,
+          x: muzzleX,
+          y: muzzleY,
+          vx: enemy.facing * 260,
+          vy: 0,
+          kind: 'enemy_orb',
+          width: 24,
+          height: 24,
+          damage: 16,
+          life: 2.2,
+          color: '#ffaa20',
+        });
+        enemy.fireCooldown = 1.5;
+      } else if (hero === 'luna') {
+        // Dual violet star bolts aimed toward player
+        const dy = target.y - target.height * 0.5 - muzzleY;
+        const d = Math.max(1, Math.hypot(dx, dy));
+        for (const off of [-0.18, 0.18]) {
+          const ang = Math.atan2(dy / d, dx / d) + off;
+          combat.spawnEnemyProjectile({
+            ownerId: enemy.id,
+            x: muzzleX,
+            y: muzzleY,
+            vx: Math.cos(ang) * 300,
+            vy: Math.sin(ang) * 300,
+            kind: 'enemy_orb',
+            width: 16,
+            height: 16,
+            damage: 13,
+            life: 2.2,
+            color: '#b850ff',
+          });
+        }
+        enemy.fireCooldown = 1.45;
+      } else {
+        // DARK RAY / DARK IRIS rapid dual pulse
+        for (let i = 0; i < 2; i++) {
+          combat.spawnEnemyProjectile({
+            ownerId: enemy.id,
+            x: muzzleX,
+            y: muzzleY + (i === 0 ? -10 : 10),
+            vx: enemy.facing * (hero === 'iris' ? 380 : 320),
+            vy: 0,
+            kind: 'enemy_laser',
+            width: 26,
+            height: 8,
+            damage: 12,
+            life: 1.9,
+            color: '#ff3878',
+          });
+        }
+        enemy.fireCooldown = 1.3;
+      }
+    }
   }
 
   private updateTrooper(

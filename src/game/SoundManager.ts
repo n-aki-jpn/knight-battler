@@ -66,7 +66,7 @@ export class SoundManager {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(muted ? 0 : 0.35, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(muted ? 0 : 0.68, this.ctx.currentTime);
     }
   }
 
@@ -82,7 +82,7 @@ export class SoundManager {
         if (!AudioCtx) return;
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.35;
+        this.masterGain.gain.value = this.muted ? 0 : 0.68;
         this.masterGain.connect(this.ctx.destination);
         this.noiseBuffer = this.createNoiseBuffer(this.ctx);
       }

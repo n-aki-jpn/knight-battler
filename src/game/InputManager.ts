@@ -31,6 +31,7 @@ interface ButtonMemory {
   down: boolean;
   confirm: boolean;
   cancel: boolean;
+  pause: boolean;
   any: boolean;
 }
 
@@ -49,6 +50,7 @@ function makeButtonMemory(): ButtonMemory {
     down: false,
     confirm: false,
     cancel: false,
+    pause: false,
     any: false,
   };
 }
@@ -88,6 +90,7 @@ interface DecodedPad {
   weaponSwitch: boolean;
   confirm: boolean;
   cancel: boolean;
+  pause: boolean;
   any: boolean;
   pressedButtons: number[];
 }
@@ -254,6 +257,25 @@ export class InputManager {
     } catch {
       // Ignore unsupported haptic actuators
     }
+  }
+
+  public getSlotHasGamepad(slot: number): boolean {
+    const pads = this.getConnectedGamepads();
+    return Boolean(pads[slot]);
+  }
+
+  public pollPausePressed(): boolean {
+    const pads = this.getConnectedGamepads();
+    let pressed = false;
+    for (let slot = 0; slot < pads.length; slot++) {
+      const dec = this.decodeGamepad(pads[slot]);
+      const prev = this.padPrev[slot];
+      if (dec.pause && !prev.pause) {
+        pressed = true;
+      }
+      prev.pause = dec.pause;
+    }
+    return pressed;
   }
 
   public pollMenuActions(): MenuPadAction[] {
@@ -447,6 +469,7 @@ export class InputManager {
     const targetSwitch = lb && !link;
     const confirm = Boolean(gp.buttons[9]?.pressed) || Boolean(gp.buttons[1]?.pressed);
     const cancel = Boolean(gp.buttons[8]?.pressed) || Boolean(gp.buttons[0]?.pressed);
+    const pause = Boolean(gp.buttons[9]?.pressed);
     const any = pressedButtons.length > 0;
 
     return {
@@ -461,6 +484,7 @@ export class InputManager {
       weaponSwitch,
       confirm,
       cancel,
+      pause,
       any,
       pressedButtons,
     };
@@ -508,6 +532,7 @@ export class InputManager {
     prev.down = dec.moveY > 0.5;
     prev.confirm = dec.confirm;
     prev.cancel = dec.cancel;
+    prev.pause = dec.pause;
     prev.any = dec.any;
   }
 

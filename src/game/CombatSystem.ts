@@ -53,6 +53,9 @@ export interface CombatEnemyTarget {
   height: number;
   hp: number;
   dead?: boolean;
+  targetable?: boolean;
+  shieldFront?: boolean;
+  facing?: 1 | -1;
   weaknessWeapon?: WeaponId | null;
   /** Optional damage callback for Phase 4 EnemySystem integration */
   takeDamage?: (amount: number, sourcePlayerId: number | null, isWarpStrike: boolean) => boolean | void;
@@ -451,7 +454,7 @@ export class CombatSystem {
   }
 
   private applyLinkBurstFire(burst: LinkBurstState, enemies: CombatEnemyTarget[]): void {
-    const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0);
+    const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0 && e.targetable !== false);
     const baseDamage = Math.round(115 * burst.multiplier);
     const ownerId = burst.participants[0]?.id ?? 0;
 
@@ -1260,7 +1263,7 @@ export class CombatSystem {
   ): CombatSfxEvent {
     const facing = player.facing;
     if (attackType === 'charge' && chargeLevel >= 1) {
-      const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0);
+      const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0 && e.targetable !== false);
       const dmg = Math.round((chargeLevel >= 2 ? 36 : 26) * dmgMult);
       for (let i = 0; i < 5; i++) {
         const target = aliveEnemies.length > 0 ? aliveEnemies[i % aliveEnemies.length] : null;
@@ -1690,7 +1693,7 @@ export class CombatSystem {
       return;
     }
 
-    const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0);
+    const aliveEnemies = enemies.filter((e) => !e.dead && e.hp > 0 && e.targetable !== false);
 
     // 1. Update slash arcs (follow owner slightly & slice enemy projectiles!)
     for (let i = this.slashArcs.length - 1; i >= 0; i--) {
@@ -1927,6 +1930,19 @@ export class CombatSystem {
         for (const enemy of aliveEnemies) {
           if (p.hitIds.has(enemy.id)) continue;
           if (this.aabbOverlapProjectileEnemy(p, enemy)) {
+            // Shielder frontal block: non-piercing shots hitting the front bounce off
+            if (
+              enemy.shieldFront &&
+              !p.pierce &&
+              enemy.facing !== undefined &&
+              Math.sign(p.vx) === -enemy.facing
+            ) {
+              this.spawnSparks(p.x, p.y, -Math.sign(p.vx) as 1 | -1, 5, '#66e8ff');
+              this.spawnPopup(enemy.x, enemy.y - enemy.height - 6, 'BLOCKED!', '#66e8ff', 0.85, 'deflect');
+              this.projectiles.splice(i, 1);
+              removed = true;
+              break;
+            }
             p.hitIds.add(enemy.id);
             this.applyHitToEnemy(enemy, p.damage, p.ownerId, p.warpStrike, p.accentColor, p.weaponId);
 
@@ -2186,6 +2202,7 @@ export class CombatSystem {
     let best: CombatEnemyTarget | null = null;
     let bestDistSq = maxRange * maxRange;
     for (const e of enemies) {
+      if (e.dead || e.hp <= 0 || e.targetable === false) continue;
       const dx = e.x - x;
       const dy = e.y - e.height * 0.5 - y;
       const dSq = dx * dx + dy * dy;

@@ -375,12 +375,12 @@ export class StorySystem {
     this.onSpeakLine?.(line, 'radio');
   }
 
-  checkStageTriggers(stageId: StageId, maxPlayerX: number): void {
+  checkStageTriggers(stageId: StageId, progressRatio: number): void {
     const list = STAGE_RADIO_TRIGGERS[stageId];
     if (!list) return;
     for (let i = 0; i < list.length; i++) {
       if (this.firedTriggers.has(i)) continue;
-      if (maxPlayerX >= list[i].x) {
+      if (progressRatio >= list[i].x / 5560) {
         this.firedTriggers.add(i);
         this.showRadio(list[i].line, list[i].duration);
         break;

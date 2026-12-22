@@ -22,8 +22,11 @@ import {
   HeroId,
   LOGICAL_H,
   LOGICAL_W,
+  MidBossHudState,
+  PickupKind,
   SplitMode,
   StageId,
+  StagePickup,
   WarpEffect,
   WeaponBannerState,
   WeaponId,
@@ -106,7 +109,12 @@ export class GameEngine {
   /** Countdown to 'clear' phase after boss defeat (null = not pending) */
   private clearDelay: number | null = null;
   private gameOverDelay: number | null = null;
+  private allDownRespawnDelay: number | null = null;
   private pickupAutoTimer = 0;
+  private paused = false;
+  private pauseCursor = 0;
+  private pickups: StagePickup[] = [];
+  private nextPickupId = 1;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -158,7 +166,14 @@ export class GameEngine {
     this.titleCursor = this.hasSaveData() ? 0 : 1;
     this.story = new StorySystem();
     this.story.setSpeechCallbacks(
-      (line) => this.narration.speakLine(line),
+      (line, kind) => {
+        if (kind === 'cutscene') {
+          this.narration.speakLine(line);
+        } else {
+          // Non-blocking radio comms use a crisp comm beep so BGM stays audible
+          this.sound.play('uiMove');
+        }
+      },
       () => this.narration.stop(),
     );
     const initCfg = getStageConfig(this.currentStageId);
@@ -349,7 +364,6 @@ export class GameEngine {
     if (!this.hasSaveData()) return;
     this.titleConfirmNewGame = false;
     this.sound.play('uiConfirm');
-    this.narration.announce('クローム・ヴァンガード、作戦再開！', 'hq');
     this.setPhase('select');
   }
 
@@ -371,12 +385,44 @@ export class GameEngine {
     this.currentStageId = 'intro';
     this.titleConfirmNewGame = false;
     this.sound.play('uiConfirm');
-    this.narration.announce('クローム・ヴァンガード、新規作戦を開始します！', 'narration');
     this.setPhase('select');
+  }
+
+  public togglePause(): void {
+    if (this.phase !== 'playing' || this.story.isCutsceneActive()) return;
+    this.paused = !this.paused;
+    this.pauseCursor = 0;
+    this.bgm.setDucked(this.paused);
+    this.sound.play('uiMove');
+    this.emitState();
+  }
+
+  private activatePauseOption(choice: number): void {
+    if (choice === 0) {
+      this.paused = false;
+      this.bgm.setDucked(false);
+      this.sound.play('uiConfirm');
+      this.emitState();
+    } else if (choice === 1) {
+      this.paused = false;
+      this.bgm.setDucked(false);
+      this.restartStage();
+    } else if (choice === 2) {
+      // CRITICAL GUARD: On tutorial stage before clearing it, NEVER allow jumping to 8-boss stage_select!
+      this.paused = false;
+      this.bgm.setDucked(false);
+      this.setPhase(this.campaign.introCleared ? 'stage_select' : 'select');
+    } else if (choice === 3) {
+      this.paused = false;
+      this.bgm.setDucked(false);
+      this.setPhase('title');
+    }
   }
 
   public setPhase(phase: GamePhase): void {
     this.sound.unlock();
+    this.paused = false;
+    this.bgm.setDucked(false);
     this.phase = phase;
     if (phase === 'title') {
       this.titleConfirmNewGame = false;
@@ -419,23 +465,29 @@ export class GameEngine {
 
     this.stage.buildForStage(cfg);
     this.enemies.loadStage(this.stage, cfg);
+    this.enemies.setPlayerCountScaling(this.players.length);
     this.combat.reset();
     this.story.resetStageTriggers();
     this.bossLocked = false;
     this.bossGateTriggered = false;
+    this.paused = false;
+    this.bgm.setDucked(false);
     this.weaponPickup = null;
     this.weaponBanner = null;
     this.lastAcquiredWeapon = null;
     this.clearDelay = null;
     this.gameOverDelay = null;
+    this.allDownRespawnDelay = null;
     this.warpEffects = [];
     this.input.spreadMode = false;
+    this.spawnInitialStagePickups();
 
     for (let i = 0; i < this.players.length; i++) {
       const p = this.players[i];
       if (p.downed) p.revive();
-      p.x = 180 + i * 56;
-      p.y = this.stage.floorY;
+      p.lives = 3;
+      p.x = this.stage.spawnX + i * 52;
+      p.y = this.stage.spawnY;
       p.vx = 0;
       p.vy = 0;
       p.hp = p.maxHp;
@@ -553,23 +605,41 @@ export class GameEngine {
     if (this.phase !== 'playing') {
       this.phase = 'playing';
     }
+    this.paused = false;
     this.input.spreadMode = false;
-    // Move 1P past boss gate while keeping 2P+ back to clearly demonstrate 3s auto-merge
-    const p1 = this.players[0];
-    if (p1) {
-      p1.x = this.stage.bossGateX + 70;
-      p1.y = this.stage.floorY;
-      p1.vx = 0;
-      p1.vy = 0;
-      p1.grounded = true;
-    }
-    for (let i = 1; i < this.players.length; i++) {
-      const p = this.players[i];
-      p.x = this.stage.bossGateX - 240 - (i - 1) * 90;
-      p.y = this.stage.floorY;
-      p.vx = 0;
-      p.vy = 0;
-      p.grounded = true;
+    if (this.stage.layout === 'horizontal') {
+      const p1 = this.players[0];
+      if (p1) {
+        p1.x = this.stage.bossGateX + 70;
+        p1.y = this.stage.bossFloorY;
+        p1.vx = 0;
+        p1.vy = 0;
+        p1.grounded = true;
+      }
+      for (let i = 1; i < this.players.length; i++) {
+        const p = this.players[i];
+        p.x = this.stage.bossGateX - 240 - (i - 1) * 90;
+        p.y = this.stage.bossFloorY;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = true;
+      }
+    } else {
+      const p1 = this.players[0];
+      if (p1) {
+        p1.x = 320;
+        p1.y = this.stage.bossFloorY;
+        p1.vx = 0;
+        p1.vy = 0;
+        p1.grounded = true;
+      }
+      for (let i = 1; i < this.players.length; i++) {
+        const p = this.players[i];
+        p.x = 420 + (i - 1) * 60;
+        p.y = this.stage.layout === 'climb_elevator' ? this.stage.bossGateY + 140 : this.stage.bossGateY - 180;
+        p.vx = 0;
+        p.vy = 0;
+      }
     }
     const triggered = this.enemies.triggerBossGate();
     this.bossGateTriggered = this.enemies.bossGateTriggered;
@@ -626,6 +696,7 @@ export class GameEngine {
       }
     }
 
+    this.enemies.setPlayerCountScaling(this.players.length);
     this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
     this.emitState();
   }
@@ -787,7 +858,6 @@ export class GameEngine {
           pk.state = 'collected';
           pk.collectTimer = 0.6;
           this.unlockWeapon(pk.weaponId);
-          this.narration.announce('新兵装を取得しました！', 'hq');
           this.combat.spawnRing(pk.x, pk.y - 22, 60, pk.color, 0.5);
           this.clearDelay = 2.4;
         }
@@ -841,6 +911,8 @@ export class GameEngine {
         y: Math.round(p.y),
         hp: Math.round(p.hp),
         maxHp: p.maxHp,
+        lives: p.lives,
+        maxLives: p.maxLives,
         downed: p.downed,
         warpCooldown: Number(p.warpCooldown.toFixed(2)),
         warpTargetId: p.warpTargetId,
@@ -870,7 +942,107 @@ export class GameEngine {
       bgmTrack: this.bgm.getCurrentTrack() ?? undefined,
       bgmTrackLabel: this.bgm.getCurrentTrackLabel(),
       voiceSpeaking: this.narration.isSpeaking(),
+      paused: this.paused,
+      pauseCursor: this.pauseCursor,
+      pickups: this.pickups,
+      activeMidBoss: this.getActiveMidBossHud(),
     };
+  }
+
+  private getActiveMidBossHud(): MidBossHudState | null {
+    const mb = this.enemies.enemies.find((e) => e.kind === 'miniboss' && e.active && !e.dead && e.hp > 0);
+    if (!mb) return null;
+    return {
+      name: mb.minibossName ?? 'DARK RIVAL',
+      hp: Math.round(mb.hp),
+      maxHp: mb.maxHp,
+      accentColor: mb.bossColor ?? '#ff2858',
+    };
+  }
+
+  private spawnPickup(kind: PickupKind, x: number, y: number, vy = -180): void {
+    this.pickups.push({
+      id: this.nextPickupId++,
+      kind,
+      x: Math.max(40, Math.min(this.stage.width - 40, x)),
+      y,
+      vy,
+      age: 0,
+      collected: false,
+    });
+  }
+
+  private spawnInitialStagePickups(): void {
+    this.pickups = [];
+    if (this.stage.layout === 'climb_elevator') {
+      this.spawnPickup('hp_small', 880, 2450, 0);
+      this.spawnPickup('hp_large', 440, 1560, 0);
+      this.spawnPickup('stock_up', 1120, 1340, 0);
+      this.spawnPickup('hp_small', 540, 690, 0);
+      return;
+    }
+    if (this.stage.layout === 'descent') {
+      this.spawnPickup('hp_small', 1020, 510, 0);
+      this.spawnPickup('hp_large', 480, 1290, 0);
+      this.spawnPickup('stock_up', 1040, 1540, 0);
+      this.spawnPickup('hp_small', 980, 2090, 0);
+      return;
+    }
+    const f = this.stage.floorY;
+    this.spawnPickup('hp_small', 1520, f - 24, 0);
+    this.spawnPickup('hp_large', 2680, f - 24, 0);
+    this.spawnPickup('stock_up', 3560, f - 168, 0);
+    this.spawnPickup('hp_large', 4940, f - 24, 0);
+  }
+
+  private updatePickups(dt: number): void {
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const pk = this.pickups[i];
+      pk.age += dt;
+      if (pk.vy !== 0) {
+        const prevY = pk.y;
+        pk.vy = Math.min(480, pk.vy + 900 * dt);
+        pk.y += pk.vy * dt;
+        for (const plat of this.stage.platforms) {
+          if (pk.x >= plat.x && pk.x <= plat.x + plat.w && prevY <= plat.y + 8 && pk.y >= plat.y - 16) {
+            pk.y = plat.y - 16;
+            pk.vy = 0;
+            break;
+          }
+        }
+      }
+      for (const p of this.players) {
+        if (p.downed) continue;
+        if (Math.abs(p.x - pk.x) < 28 && Math.abs(p.y - 26 - pk.y) < 38) {
+          pk.collected = true;
+          if (pk.kind === 'hp_small') {
+            const healed = p.heal(30);
+            this.sound.play('revive');
+            this.combat.spawnPopup(p.x, p.y - 62, healed > 0 ? `+${healed} HP` : 'HP FULL', '#10ffb0', 0.95, 'sync');
+          } else if (pk.kind === 'hp_large') {
+            const healed = p.heal(70);
+            this.sound.play('revive');
+            this.combat.spawnPopup(p.x, p.y - 62, healed > 0 ? `+${healed} HP` : 'HP FULL', '#6aff7a', 1.1, 'sync');
+          } else {
+            const added = p.addStock(1);
+            this.sound.play('chargeFull');
+            this.combat.spawnPopup(
+              p.x,
+              p.y - 66,
+              added ? '1UP! STOCK +1' : 'MAX STOCK',
+              '#ff70e8',
+              1.15,
+              'warp',
+            );
+          }
+          this.combat.spawnRing(pk.x, pk.y, 34, pk.kind === 'stock_up' ? '#ff70e8' : '#10ffb0', 0.35);
+          break;
+        }
+      }
+      if (pk.collected) {
+        this.pickups.splice(i, 1);
+      }
+    }
   }
 
   private tryDeployStageCursor(): void {
@@ -925,8 +1097,30 @@ export class GameEngine {
       return;
     }
 
-    // Quick boss test shortcuts during active boss fight
+    // Quick boss test & pause shortcuts during active gameplay
     if (this.phase === 'playing') {
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        e.preventDefault();
+        this.togglePause();
+        return;
+      }
+      if (this.paused) {
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+          e.preventDefault();
+          this.pauseCursor = (this.pauseCursor + 3) % 4;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+          e.preventDefault();
+          this.pauseCursor = (this.pauseCursor + 1) % 4;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          this.activatePauseOption(this.pauseCursor);
+        }
+        return;
+      }
       if (e.code === 'F8') {
         e.preventDefault();
         this.damageBossToHalf();
@@ -939,6 +1133,7 @@ export class GameEngine {
       }
     }
 
+    // Pause menu mouse clicks handled in handleCanvasClick
     if (this.phase === 'title') {
       if (this.titleConfirmNewGame) {
         if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -1084,12 +1279,45 @@ export class GameEngine {
     const lx = ((e.clientX - rect.left) / rect.width) * LOGICAL_W;
     const ly = ((e.clientY - rect.top) / rect.height) * LOGICAL_H;
 
+    // Pause menu mouse clicks
+    if (this.phase === 'playing' && this.paused) {
+      if (lx >= 260 && lx <= 540) {
+        for (let i = 0; i < 4; i++) {
+          const by = 148 + i * 44;
+          if (ly >= by && ly <= by + 36) {
+            this.activatePauseOption(i);
+            return;
+          }
+        }
+      }
+      if (ly >= 340 && ly <= 368) {
+        if (lx >= 220 && lx <= 305) {
+          this.toggleBgm();
+          return;
+        }
+        if (lx >= 313 && lx <= 398) {
+          this.toggleMute();
+          return;
+        }
+        if (lx >= 406 && lx <= 491) {
+          this.toggleVoice();
+          return;
+        }
+        if (lx >= 499 && lx <= 584) {
+          this.setSplitMode(this.splitMode === 'vertical' ? 'horizontal' : 'vertical');
+          return;
+        }
+      }
+      return;
+    }
+
     if (this.story.isCutsceneActive()) {
       this.story.advance();
       this.emitState();
       return;
     }
 
+    // Pause menu mouse clicks handled in handleCanvasClick
     if (this.phase === 'title') {
       if (this.titleConfirmNewGame) {
         if (ly >= 266 && ly <= 304) {
@@ -1249,7 +1477,8 @@ export class GameEngine {
       }
       const menuActions = this.input.pollMenuActions();
       for (const act of menuActions) {
-        if (this.phase === 'title') {
+        // Pause menu mouse clicks handled in handleCanvasClick
+    if (this.phase === 'title') {
           if (this.titleConfirmNewGame) {
             if (act.left || act.right) {
               this.titleConfirmChoice = this.titleConfirmChoice === 0 ? 1 : 0;
@@ -1348,9 +1577,36 @@ export class GameEngine {
       return;
     }
 
-    // Live mid-stage radio comms triggers (non-blocking)
-    const maxPlayerX = this.players.reduce((m, p) => Math.max(m, p.x), 0);
-    this.story.checkStageTriggers(this.currentStageId, maxPlayerX);
+    // Pause toggle from Switch Pro (+) / Xbox Menu / PS Options during gameplay
+    if (this.phase === 'playing' && !this.story.isCutsceneActive() && this.input.pollPausePressed()) {
+      this.togglePause();
+    }
+
+    if (this.phase === 'playing' && this.paused) {
+      const menuActions = this.input.pollMenuActions();
+      for (const act of menuActions) {
+        if (act.up) {
+          this.pauseCursor = (this.pauseCursor + 3) % 4;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else if (act.down) {
+          this.pauseCursor = (this.pauseCursor + 1) % 4;
+          this.sound.play('uiMove');
+          this.emitState();
+        } else if (act.cancel) {
+          this.togglePause();
+          break;
+        } else if (act.confirm) {
+          this.activatePauseOption(this.pauseCursor);
+          break;
+        }
+      }
+      this.input.endFrame();
+      return;
+    }
+
+    // Live mid-stage radio comms triggers (non-blocking, normalized 0..1 progress)
+    this.story.checkStageTriggers(this.currentStageId, this.stage.getProgressRatio(this.players));
 
     // Hitstop during VANGUARD LINK BURST cut-in pauses physics while combat animates the banner
     if (this.combat.isHitstop()) {
@@ -1431,35 +1687,94 @@ export class GameEngine {
     // Rescue Revive: alive ally within 48px revives downed ally in 1.5s at 50% HP
     this.updateRescueRevive(dt);
 
-    // All-downed Game Over check (works for 1P solo and 2P-4P co-op)
+    // Individual stock respawn when 15s revive countdown expires
+    for (const p of this.players) {
+      if (p.downed && p.downedTimer <= 0 && p.lives > 0) {
+        const ally = this.players.find((o) => o.id !== p.id && !o.downed);
+        const safe = ally
+          ? { x: Math.max(60, Math.min(this.stage.width - 60, ally.x - 28)), y: ally.y - 6 }
+          : this.bossLocked
+            ? { x: this.stage.layout === 'horizontal' ? this.stage.bossArenaStartX + 120 + p.id * 44 : 260 + p.id * 52, y: this.stage.bossFloorY }
+            : this.stage.findSafeRespawn(p.x, p.y);
+        p.respawnFromStock(safe.x, safe.y);
+        this.sound.play('revive');
+        this.warpEffects.push({
+          x: p.x,
+          y: p.y,
+          accentColor: p.accentColor,
+          life: 0.5,
+          maxLife: 0.5,
+          kind: 'arrive',
+        });
+        this.combat.spawnPopup(p.x, p.y - 68, `RESPAWN (x${p.lives})`, p.accentColor, 1.05, 'warp');
+      }
+    }
+
+    // All-downed check: consume stock to respawn if ANY player still has lives; GAME OVER only when all lives === 0
     const allDowned = this.players.length > 0 && this.players.every((p) => p.downed);
     if (allDowned) {
-      if (this.gameOverDelay === null) {
-        this.gameOverDelay = 1.1;
-        this.sound.play('bossAlarm');
-        for (const p of this.players) {
-          this.input.rumble(p.id, 0.7, 0.6, 260);
+      const hasAnyStock = this.players.some((p) => p.lives > 0);
+      if (hasAnyStock) {
+        this.gameOverDelay = null;
+        if (this.allDownRespawnDelay === null) {
+          this.allDownRespawnDelay = 1.0;
+          this.sound.play('warp');
+        } else {
+          this.allDownRespawnDelay -= dt;
+          if (this.allDownRespawnDelay <= 0) {
+            this.allDownRespawnDelay = null;
+            for (const p of this.players) {
+              if (p.lives <= 0) continue;
+              const safe = this.bossLocked
+                ? { x: this.stage.layout === 'horizontal' ? this.stage.bossArenaStartX + 120 + p.id * 44 : 260 + p.id * 52, y: this.stage.bossFloorY }
+                : this.stage.findSafeRespawn(p.x, p.y);
+              p.respawnFromStock(safe.x, safe.y);
+              this.warpEffects.push({
+                x: p.x,
+                y: p.y,
+                accentColor: p.accentColor,
+                life: 0.5,
+                maxLife: 0.5,
+                kind: 'arrive',
+              });
+              this.combat.spawnPopup(p.x, p.y - 68, `RESPAWN (x${p.lives})`, p.accentColor, 1.1, 'warp');
+            }
+            this.sound.play('revive');
+          }
         }
-        this.story.showRadio(
-          {
-            speaker: 'hq',
-            speakerName: 'OP: SERA',
-            text: '全機応答なし……緊急撤退シーケンスを起動する！',
-            accentColor: '#ff4466',
-          },
-          2.6,
-        );
       } else {
-        this.gameOverDelay -= dt;
-        if (this.gameOverDelay <= 0) {
-          this.gameOverDelay = null;
-          this.setPhase('gameover');
-          return;
+        this.allDownRespawnDelay = null;
+        if (this.gameOverDelay === null) {
+          this.gameOverDelay = 1.1;
+          this.sound.play('bossAlarm');
+          for (const p of this.players) {
+            this.input.rumble(p.id, 0.7, 0.6, 260);
+          }
+          this.story.showRadio(
+            {
+              speaker: 'hq',
+              speakerName: 'OP: SERA',
+              text: '残機ゼロ……緊急撤退シーケンスを起動する！',
+              accentColor: '#ff4466',
+            },
+            2.6,
+          );
+        } else {
+          this.gameOverDelay -= dt;
+          if (this.gameOverDelay <= 0) {
+            this.gameOverDelay = null;
+            this.setPhase('gameover');
+            return;
+          }
         }
       }
     } else {
       this.gameOverDelay = null;
+      this.allDownRespawnDelay = null;
     }
+
+    // Update HP / 1UP pickups
+    this.updatePickups(dt);
 
     // Update union-AI enemies & boss gate auto-merge
     const activeRects = this.camera.getActiveCameraRects();
@@ -1469,6 +1784,25 @@ export class GameEngine {
       this.sound.play('bossAlarm');
       this.narration.announce('警告！ボスエリア到達！全機、合流転送を開始します！', 'hq');
       this.syncBgmTrack();
+    }
+    // Item drops from defeated enemies & Dark Mid-Bosses
+    if (enemyResult.killedEnemies.length > 0) {
+      for (const kill of enemyResult.killedEnemies) {
+        if (kill.kind === 'miniboss') {
+          this.spawnPickup('hp_large', kill.x - 26, kill.y - 24, -220);
+          this.spawnPickup('stock_up', kill.x + 26, kill.y - 24, -240);
+          this.combat.addLinkGauge(30);
+          this.combat.spawnPopup(kill.x, kill.y - 84, 'MID-BOSS DEFEATED!', '#ffd84d', 1.25, 'warp');
+          this.sound.play('linkBurst');
+        } else if (kill.kind !== 'boss') {
+          const r = Math.random();
+          if (r < 0.07) {
+            this.spawnPickup('hp_large', kill.x, kill.y - 20, -190);
+          } else if (r < 0.33) {
+            this.spawnPickup('hp_small', kill.x, kill.y - 20, -170);
+          }
+        }
+      }
     }
     if (enemyResult.bossMergeEvent) {
       this.bossLocked = enemyResult.bossMergeEvent.bossLocked;
@@ -1724,6 +2058,15 @@ export class GameEngine {
         finalCleared: this.campaign.finalCleared,
         bossName: this.enemies.boss?.bossName ?? cfg.bossName,
         bossPhase: this.enemies.boss?.phase ?? 1,
+        paused: this.paused,
+        pauseCursor: this.pauseCursor,
+        pickups: this.pickups,
+        connectedPads: this.input.getGamepadInfos().length,
+        hasSwitchPro: this.input.getGamepadInfos().some((g) => g.isSwitchPro),
+        activeMidBoss: this.getActiveMidBossHud(),
+        bgmEnabled: this.bgm.isEnabled(),
+        voiceEnabled: this.narration.isEnabled(),
+        sfxEnabled: !this.sound.isMuted(),
       },
       this.combat.getRenderData(),
       this.enemies.enemies,
@@ -1763,6 +2106,7 @@ export class GameEngine {
       killBoss: () => this.killBoss(),
       toggleBgm: () => this.toggleBgm(),
       toggleVoice: () => this.toggleVoice(),
+      togglePause: () => this.togglePause(),
       getState: () => this.getState(),
     };
     window.__GAME__ = handle;

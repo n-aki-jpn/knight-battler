@@ -9,69 +9,112 @@ if (!canvas) {
   throw new Error('Missing #game-canvas element');
 }
 
+const debugBar = document.getElementById('debug-bar');
+const playerBar = document.getElementById('player-bar');
+const showDebug =
+  import.meta.env.DEV || new URLSearchParams(window.location.search).get('debug') === '1';
+
+if (debugBar && playerBar) {
+  debugBar.classList.toggle('hidden', !showDebug);
+  playerBar.classList.toggle('hidden', showDebug);
+}
+
 const playerCountButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>('#player-count-group button'),
+  document.querySelectorAll<HTMLButtonElement>('#player-count-group button, #player-count-group-pub button'),
 );
-const btnPhase = document.getElementById('btn-phase') as HTMLButtonElement;
+const btnPhase = document.getElementById('btn-phase') as HTMLButtonElement | null;
+const btnPause = document.getElementById('btn-pause') as HTMLButtonElement | null;
+const btnPausePub = document.getElementById('btn-pause-pub') as HTMLButtonElement | null;
 const btnStages = document.getElementById('btn-stages') as HTMLButtonElement | null;
 const btnUnlockAll = document.getElementById('btn-unlock-all') as HTMLButtonElement | null;
-const btnSfx = document.getElementById('btn-sfx') as HTMLButtonElement;
+const btnSfx = document.getElementById('btn-sfx') as HTMLButtonElement | null;
+const btnSfxPub = document.getElementById('btn-sfx-pub') as HTMLButtonElement | null;
 const btnBgm = document.getElementById('btn-bgm') as HTMLButtonElement | null;
+const btnBgmPub = document.getElementById('btn-bgm-pub') as HTMLButtonElement | null;
 const btnVoice = document.getElementById('btn-voice') as HTMLButtonElement | null;
-const btnAi = document.getElementById('btn-ai') as HTMLButtonElement;
-const btnSplit = document.getElementById('btn-split') as HTMLButtonElement;
-const btnSpread = document.getElementById('btn-spread') as HTMLButtonElement;
-const btnGather = document.getElementById('btn-gather') as HTMLButtonElement;
-const btnWarp = document.getElementById('btn-warp') as HTMLButtonElement;
-const btnLink = document.getElementById('btn-link') as HTMLButtonElement;
-const btnBoss = document.getElementById('btn-boss') as HTMLButtonElement;
-const btnDown = document.getElementById('btn-down') as HTMLButtonElement;
+const btnVoicePub = document.getElementById('btn-voice-pub') as HTMLButtonElement | null;
+const btnAi = document.getElementById('btn-ai') as HTMLButtonElement | null;
+const btnSplit = document.getElementById('btn-split') as HTMLButtonElement | null;
+const btnSplitPub = document.getElementById('btn-split-pub') as HTMLButtonElement | null;
+const btnSpread = document.getElementById('btn-spread') as HTMLButtonElement | null;
+const btnGather = document.getElementById('btn-gather') as HTMLButtonElement | null;
+const btnWarp = document.getElementById('btn-warp') as HTMLButtonElement | null;
+const btnLink = document.getElementById('btn-link') as HTMLButtonElement | null;
+const btnBoss = document.getElementById('btn-boss') as HTMLButtonElement | null;
+const btnDown = document.getElementById('btn-down') as HTMLButtonElement | null;
 const btnPad = document.getElementById('btn-pad') as HTMLButtonElement | null;
-const btnStudio = document.getElementById('btn-studio') as HTMLButtonElement;
-const statusReadout = document.getElementById('status-readout') as HTMLSpanElement;
+const btnPadPub = document.getElementById('btn-pad-pub') as HTMLButtonElement | null;
+const btnStudio = document.getElementById('btn-studio') as HTMLButtonElement | null;
+const controlsBar = document.getElementById('controls-bar') as HTMLElement | null;
 
 let engine: GameEngine | null = null;
+
+function syncPair(a: HTMLButtonElement | null, b: HTMLButtonElement | null, text: string, active: boolean): void {
+  for (const el of [a, b]) {
+    if (!el) continue;
+    el.textContent = text;
+    el.classList.toggle('active', active);
+  }
+}
 
 function syncHud(state: GameSnapshot): void {
   for (const btn of playerCountButtons) {
     const c = Number(btn.dataset.count);
     btn.classList.toggle('active', c === state.playerCount);
   }
-  btnPhase.textContent = state.phase === 'playing' ? 'Select' : 'Play';
-  btnPhase.classList.toggle('active', state.phase === 'select' || state.phase === 'title');
+  if (btnPhase) {
+    btnPhase.textContent = state.phase === 'playing' ? 'Select' : 'Play';
+    btnPhase.classList.toggle('active', state.phase === 'select' || state.phase === 'title');
+  }
+  syncPair(btnPause, btnPausePub, state.paused ? 'Resume' : 'Pause', Boolean(state.paused));
   btnStages?.classList.toggle('active', state.phase === 'stage_select');
+
   const muted = engine ? engine.isMuted() : false;
-  btnSfx.textContent = `SFX: ${muted ? 'OFF' : 'ON'}`;
-  btnSfx.classList.toggle('active', !muted);
-  if (btnBgm) {
-    const bgmOn = state.bgmEnabled ?? true;
-    btnBgm.textContent = `BGM: ${bgmOn ? 'ON' : 'OFF'}`;
-    btnBgm.classList.toggle('active', bgmOn);
+  syncPair(btnSfx, btnSfxPub, `SFX: ${muted ? 'OFF' : 'ON'}`, !muted);
+
+  const bgmOn = state.bgmEnabled ?? true;
+  syncPair(btnBgm, btnBgmPub, `BGM: ${bgmOn ? 'ON' : 'OFF'}`, bgmOn);
+
+  const voiceOn = state.voiceEnabled ?? true;
+  syncPair(btnVoice, btnVoicePub, `VOICE: ${voiceOn ? 'ON' : 'OFF'}`, voiceOn);
+
+  if (btnAi) {
+    btnAi.textContent = `AI: ${state.aiEnabled ? 'ON' : 'OFF'}`;
+    btnAi.classList.toggle('active', state.aiEnabled);
   }
-  if (btnVoice) {
-    const voiceOn = state.voiceEnabled ?? true;
-    btnVoice.textContent = `VOICE: ${voiceOn ? 'ON' : 'OFF'}`;
-    btnVoice.classList.toggle('active', voiceOn);
+  const splitLabel = `2P Split: ${state.splitMode === 'horizontal' ? 'H' : 'V'}`;
+  syncPair(btnSplit, btnSplitPub, splitLabel, false);
+
+  btnLink?.classList.toggle('active', state.linkGauge >= 100);
+
+  const padText = state.hasSwitchPro
+    ? `PAD: ${state.connectedPads} PRO`
+    : `PAD: ${state.connectedPads}`;
+  syncPair(btnPad, btnPadPub, padText, state.connectedPads > 0);
+
+  // Dynamic controls bar: show Switch Pro Controller button guide clearly when connected!
+  if (controlsBar) {
+    const bgmLabel = state.bgmTrackLabel ?? '-';
+    const voiceTag = state.voiceSpeaking ? ' | VOICE' : '';
+    const statusText = `PHASE: ${state.phase.toUpperCase()} | MODE: ${state.cameraLayout.toUpperCase()} (${state.viewportCount}) | LINK: ${Math.round(state.linkGauge)}% | BGM: ${bgmLabel}${voiceTag} | FPS: ${state.fps}`;
+    if (state.connectedPads > 0) {
+      controlsBar.innerHTML =
+        `<span><b class="p1">PROCON / PAD</b> Lスティック・十字:移動 <b>B</b>ジャンプ <b>Y</b>攻撃/溜め <b>A/ZR</b>ダッシュ <b>X</b>武器 <b>R</b>ワープ <b>L</b>切替 <b>ZL</b>連携 <b>+</b>ポーズ</span>` +
+        `<span><b class="p2">KB</b> 1P:A/D/W/F/G/E/R/T・Escポーズ</span>` +
+        `<span id="status-readout">${statusText}</span>`;
+    } else {
+      controlsBar.innerHTML =
+        `<span><b class="p1">1P</b> A/D移動 Wジャンプ F攻撃 Gダッシュ Rワープ Q切替 E武器 T連携 Esc/Pポーズ</span>` +
+        `<span><b class="p2">2P</b> ←/→移動 ↑ジャンプ J攻撃 Kダッシュ Uワープ O切替 L武器 I連携</span>` +
+        `<span id="status-readout">${statusText}</span>`;
+    }
   }
-  btnAi.textContent = `AI: ${state.aiEnabled ? 'ON' : 'OFF'}`;
-  btnAi.classList.toggle('active', state.aiEnabled);
-  btnSplit.textContent = `2P Split: ${state.splitMode === 'horizontal' ? 'H' : 'V'}`;
-  btnLink.classList.toggle('active', state.linkGauge >= 100);
-  if (btnPad) {
-    btnPad.textContent = state.hasSwitchPro
-      ? `PAD: ${state.connectedPads} PRO`
-      : `PAD: ${state.connectedPads}`;
-    btnPad.classList.toggle('active', state.connectedPads > 0);
-  }
-  const bgmLabel = state.bgmTrackLabel ?? '-';
-  const voiceTag = state.voiceSpeaking ? ' | VOICE' : '';
-  statusReadout.textContent = `PHASE: ${state.phase.toUpperCase()} | MODE: ${state.cameraLayout.toUpperCase()} (${state.viewportCount}) | LINK: ${Math.round(state.linkGauge)}% | BGM: ${bgmLabel}${voiceTag} | FPS: ${state.fps}`;
 }
 
 const instance = new GameEngine(canvas, syncHud);
 engine = instance;
 const assetStudio = new AssetStudio(instance.getAssetManager(), () => {
-  btnStudio.classList.remove('active');
+  btnStudio?.classList.remove('active');
 });
 
 for (const btn of playerCountButtons) {
@@ -81,10 +124,14 @@ for (const btn of playerCountButtons) {
   });
 }
 
-btnPhase.addEventListener('click', () => {
+btnPhase?.addEventListener('click', () => {
   const cur = instance.getState().phase;
   instance.setPhase(cur === 'playing' ? 'select' : 'playing');
 });
+
+for (const b of [btnPause, btnPausePub]) {
+  b?.addEventListener('click', () => instance.togglePause());
+}
 
 btnStages?.addEventListener('click', () => {
   instance.setPhase('stage_select');
@@ -94,63 +141,70 @@ btnUnlockAll?.addEventListener('click', () => {
   instance.unlockAllStages();
 });
 
-btnSfx.addEventListener('click', () => {
-  instance.toggleMute();
-});
+for (const b of [btnSfx, btnSfxPub]) {
+  b?.addEventListener('click', () => instance.toggleMute());
+}
+for (const b of [btnBgm, btnBgmPub]) {
+  b?.addEventListener('click', () => instance.toggleBgm());
+}
+for (const b of [btnVoice, btnVoicePub]) {
+  b?.addEventListener('click', () => instance.toggleVoice());
+}
 
-btnBgm?.addEventListener('click', () => {
-  instance.toggleBgm();
-});
-
-btnVoice?.addEventListener('click', () => {
-  instance.toggleVoice();
-});
-
-btnAi.addEventListener('click', () => {
+btnAi?.addEventListener('click', () => {
   const cur = instance.getState().aiEnabled;
   instance.setAiEnabled(!cur);
 });
 
-btnSplit.addEventListener('click', () => {
-  const cur = instance.getState().splitMode;
-  instance.setSplitMode(cur === 'horizontal' ? 'vertical' : 'horizontal');
-});
+for (const b of [btnSplit, btnSplitPub]) {
+  b?.addEventListener('click', () => {
+    const cur = instance.getState().splitMode;
+    instance.setSplitMode(cur === 'horizontal' ? 'vertical' : 'horizontal');
+  });
+}
 
-btnSpread.addEventListener('click', () => {
+btnSpread?.addEventListener('click', () => {
   instance.spreadPlayers();
 });
 
-btnGather.addEventListener('click', () => {
+btnGather?.addEventListener('click', () => {
   instance.gatherPlayers();
 });
 
-btnWarp.addEventListener('click', () => {
+btnWarp?.addEventListener('click', () => {
   instance.forceWarp(1, 0);
 });
 
-btnLink.addEventListener('click', () => {
+btnLink?.addEventListener('click', () => {
   instance.fillLinkGauge();
 });
 
-btnBoss.addEventListener('click', () => {
+btnBoss?.addEventListener('click', () => {
   instance.triggerBossGate();
 });
 
-btnDown.addEventListener('click', () => {
+btnDown?.addEventListener('click', () => {
   instance.downPlayer(1);
 });
 
 const gamepadGuide = new GamepadGuide(
   () => instance.getGamepadInfos(),
-  () => btnPad?.classList.remove('active-modal'),
+  () => {
+    btnPad?.classList.remove('active-modal');
+    btnPadPub?.classList.remove('active-modal');
+  },
 );
 
-btnPad?.addEventListener('click', () => {
-  gamepadGuide.toggle();
-  btnPad.classList.toggle('active-modal', gamepadGuide.isOpen());
-});
+for (const b of [btnPad, btnPadPub]) {
+  b?.addEventListener('click', () => {
+    gamepadGuide.toggle();
+    const isOpen = gamepadGuide.isOpen();
+    btnPad?.classList.toggle('active-modal', isOpen);
+    btnPadPub?.classList.toggle('active-modal', isOpen);
+  });
+}
 
-btnStudio.addEventListener('click', () => {
+btnStudio?.addEventListener('click', () => {
   assetStudio.toggle();
   btnStudio.classList.toggle('active', assetStudio.isOpen());
 });
