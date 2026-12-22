@@ -599,6 +599,7 @@ export class Renderer {
     enemies: EnemyRenderData[] = [],
     linkBurst: LinkBurstRenderData | null = null,
   ): void {
+    if (vp.screen.w < 1 || vp.screen.h < 1) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(vp.screen.x, vp.screen.y, vp.screen.w, vp.screen.h);
@@ -674,13 +675,15 @@ export class Renderer {
     ctx.restore();
 
     // Subtle viewport vignette for depth
+    const vigR0 = Math.max(0, vp.screen.h * 0.35);
+    const vigR1 = Math.max(vigR0 + 1, Math.max(vp.screen.w, vp.screen.h) * 0.72);
     const vig = ctx.createRadialGradient(
       vp.screen.w * 0.5,
       vp.screen.h * 0.48,
-      vp.screen.h * 0.35,
+      vigR0,
       vp.screen.w * 0.5,
       vp.screen.h * 0.5,
-      Math.max(vp.screen.w, vp.screen.h) * 0.72,
+      vigR1,
     );
     vig.addColorStop(0, 'rgba(0,0,0,0)');
     vig.addColorStop(1, 'rgba(2,6,18,0.42)');
@@ -1678,19 +1681,29 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
 
     // Deep twinkling starfield
+    const safeW = Math.max(1, w);
+    const safeH = Math.max(1, h);
+    const starSpanY = Math.max(1, safeH * 0.78);
     for (let i = 0; i < 65; i++) {
-      const sx = (((i * 97 - camX * 0.04) % w) + w) % w;
-      const sy = (i * 53) % (h * 0.78);
+      const sx = (((i * 97 - camX * 0.04) % safeW) + safeW) % safeW;
+      const sy = (i * 53) % starSpanY;
       const tw = 0.45 + 0.55 * Math.sin(time * 2.2 + i * 1.7);
       ctx.fillStyle = i % 5 === 0 ? `rgba(210, 160, 255, ${tw})` : `rgba(235, 245, 255, ${tw * 0.85})`;
       ctx.fillRect(sx, sy, i % 9 === 0 ? 2.2 : 1.3, i % 9 === 0 ? 2.2 : 1.3);
     }
 
     // Curved glowing planet horizon below
-    const planetR = w * 1.15;
+    const planetR = Math.max(24, w * 1.15);
     const planetCx = w * 0.5;
     const planetCy = h + planetR - 96 + py;
-    const atmo = ctx.createRadialGradient(planetCx, planetCy, planetR - 20, planetCx, planetCy, planetR + 55);
+    const atmo = ctx.createRadialGradient(
+      planetCx,
+      planetCy,
+      Math.max(0, planetR - 20),
+      planetCx,
+      planetCy,
+      Math.max(1, planetR + 55),
+    );
     atmo.addColorStop(0, 'rgba(130, 75, 255, 0.55)');
     atmo.addColorStop(0.4, 'rgba(180, 110, 255, 0.25)');
     atmo.addColorStop(1, 'rgba(60, 20, 140, 0)');
@@ -1709,7 +1722,7 @@ export class Renderer {
     ctx.strokeStyle = 'rgba(185, 130, 255, 0.32)';
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.ellipse(w * 0.52 - (camX * 0.05) % 40, h * 0.36 + py, w * 0.62, 72, -0.14, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.52 - (camX * 0.05) % 40, h * 0.36 + py, Math.max(1, w * 0.62), 72, -0.14, 0, Math.PI * 2);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(235, 210, 255, 0.55)';
     ctx.lineWidth = 1.5;
@@ -1717,9 +1730,10 @@ export class Renderer {
     ctx.restore();
 
     // Floating orbital debris & crystal shards
+    const dySpan = Math.max(20, h - 140);
     for (let i = 0; i < 14; i++) {
       const dx = (((i * 112 - camX * 0.22 + time * 10) % (w + 60)) + (w + 60)) % (w + 60) - 30;
-      const dy = 70 + ((i * 61) % (h - 140)) + Math.sin(time * 1.2 + i) * 14 + py;
+      const dy = 70 + ((i * 61) % dySpan) + Math.sin(time * 1.2 + i) * 14 + py;
       ctx.save();
       ctx.translate(dx, dy);
       ctx.rotate(time * 0.35 + i);
@@ -2526,13 +2540,28 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
 
     // Subtle horizon atmospheric glow pools
-    const glowCyan = ctx.createRadialGradient(w * 0.25, h * 0.76, 10, w * 0.25, h * 0.76, w * 0.55);
+    const glowR0 = Math.min(10, Math.max(0, w * 0.2));
+    const glowCyan = ctx.createRadialGradient(
+      w * 0.25,
+      h * 0.76,
+      glowR0,
+      w * 0.25,
+      h * 0.76,
+      Math.max(glowR0 + 1, w * 0.55),
+    );
     glowCyan.addColorStop(0, theme ? `${theme.accentColor}30` : 'rgba(0, 225, 255, 0.16)');
     glowCyan.addColorStop(1, 'rgba(0, 225, 255, 0)');
     ctx.fillStyle = glowCyan;
     ctx.fillRect(0, 0, w, h);
 
-    const glowMag = ctx.createRadialGradient(w * 0.78, h * 0.72, 10, w * 0.78, h * 0.72, w * 0.5);
+    const glowMag = ctx.createRadialGradient(
+      w * 0.78,
+      h * 0.72,
+      glowR0,
+      w * 0.78,
+      h * 0.72,
+      Math.max(glowR0 + 1, w * 0.5),
+    );
     glowMag.addColorStop(0, 'rgba(255, 45, 175, 0.13)');
     glowMag.addColorStop(1, 'rgba(255, 45, 175, 0)');
     ctx.fillStyle = glowMag;
@@ -3902,21 +3931,22 @@ export class Renderer {
       ctx.strokeStyle = sp.color;
       ctx.lineWidth = 2.2 * t;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, Math.max(0.5, sp.size), 0, Math.PI * 2);
       ctx.stroke();
     } else if (sp.kind === 'muzzle') {
-      const mg = ctx.createRadialGradient(sp.x, sp.y, 1, sp.x, sp.y, sp.size * t);
+      const r = Math.max(0.5, sp.size * t);
+      const mg = ctx.createRadialGradient(sp.x, sp.y, Math.min(1, r * 0.5), sp.x, sp.y, r);
       mg.addColorStop(0, '#ffffff');
       mg.addColorStop(0.5, sp.color);
       mg.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = mg;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.size * t, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
       ctx.fill();
     } else {
       ctx.fillStyle = sp.color;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.size * t, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, Math.max(0.5, sp.size * t), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();

@@ -204,20 +204,26 @@ export class GameEngine {
         this.fpsElapsed = 0;
       }
 
-      this.accumulator += clampedDt;
-      while (this.accumulator >= FIXED_DT) {
-        this.fixedUpdate(FIXED_DT);
-        this.accumulator -= FIXED_DT;
+      try {
+        this.accumulator += clampedDt;
+        while (this.accumulator >= FIXED_DT) {
+          this.fixedUpdate(FIXED_DT);
+          this.accumulator -= FIXED_DT;
+        }
+
+        this.render();
+
+        if (nowMs - this.lastNotifyTime > 120) {
+          this.lastNotifyTime = nowMs;
+          this.emitState();
+        }
+      } catch (err) {
+        console.error('[GameEngine tick error]', err);
       }
 
-      this.render();
-
-      if (nowMs - this.lastNotifyTime > 120) {
-        this.lastNotifyTime = nowMs;
-        this.emitState();
+      if (this.rafId !== null) {
+        this.rafId = requestAnimationFrame(tick);
       }
-
-      this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
