@@ -4,7 +4,7 @@ import {
   HERO_PROFILES,
   HeroId,
   InputSnapshot,
-  PLAYER_ACCENT_COLORS,
+  PLAYER_COLOR_PALETTE,
   PlayerState,
   UpgradeId,
   WeaponId,
@@ -38,6 +38,7 @@ export interface PlayerActionEvents {
 export class Player implements PlayerState {
   public readonly id: number;
   public heroId: HeroId;
+  public colorIndex: number;
   public accentColor: string;
 
   public x: number;
@@ -92,10 +93,17 @@ export class Player implements PlayerState {
   constructor(id: number, heroId: HeroId, spawnX: number, spawnY: number) {
     this.id = id;
     this.heroId = heroId;
-    this.accentColor = PLAYER_ACCENT_COLORS[id % PLAYER_ACCENT_COLORS.length];
+    this.colorIndex = id % PLAYER_COLOR_PALETTE.length;
+    this.accentColor = PLAYER_COLOR_PALETTE[this.colorIndex].hex;
     this.x = spawnX;
     this.y = spawnY;
     this.applyHeroStats();
+  }
+
+  public setColorIndex(index: number): void {
+    const wrapped = ((index % PLAYER_COLOR_PALETTE.length) + PLAYER_COLOR_PALETTE.length) % PLAYER_COLOR_PALETTE.length;
+    this.colorIndex = wrapped;
+    this.accentColor = PLAYER_COLOR_PALETTE[wrapped].hex;
   }
 
   public setHero(heroId: HeroId): void {

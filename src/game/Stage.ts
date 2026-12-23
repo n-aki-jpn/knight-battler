@@ -7,6 +7,7 @@ import {
   CrumblePlatform,
   HazardPulse,
   LaserGate,
+  MidBossArenaSpec,
   MovingPlatform,
   PhasePlatform,
   Pit,
@@ -57,6 +58,7 @@ export class Stage implements StageLike {
   public readonly laserGates: LaserGate[] = [];
   public icePlatforms = false;
   public secretRoom: SecretRoomSpec | null = null;
+  public midBossArena: MidBossArenaSpec | null = null;
   public readonly zones: StageZoneMeta[] = [];
 
   constructor() {
@@ -94,6 +96,7 @@ export class Stage implements StageLike {
     this.crumblePlatforms.length = 0;
     this.laserGates.length = 0;
     this.secretRoom = null;
+    this.midBossArena = null;
     this.zones.length = 0;
 
     // Taller canvas for multi-story expanded horizontal stages so vertical towers & skyways breathe
@@ -596,7 +599,16 @@ export class Stage implements StageLike {
     );
     this.addHazard(`mb-h1-z${z}`, dx + 1520, f - 190, 50, 190, hzKind, 3.8, 0.3, 0.9, 0.9, 13);
 
-    // Grand Colosseum Arena (dx + 2500..3900) — clean sightlines for Dark Rival Mid-Boss!
+    // Grand Colosseum Arena (dx + 2580..3820) — physically sealed during Dark Rival Mid-Boss fight!
+    if (getStageConfig(stageId).midBossHero !== null) {
+      this.midBossArena = {
+        minX: dx + 2580,
+        maxX: dx + 3820,
+        minY: f - 460,
+        maxY: this.height,
+        floorY: f,
+      };
+    }
     this.platforms.push(
       { x: dx + 2660, y: f - 84, w: 220, h: 16, kind: 'elevated', oneWay: true },
       { x: dx + 3020, y: f - 168, w: 360, h: 16, kind: 'bridge', oneWay: true },
@@ -604,8 +616,8 @@ export class Stage implements StageLike {
       { x: dx + 2800, y: f - 252, w: 200, h: 16, kind: 'bridge', oneWay: true },
       { x: dx + 3400, y: f - 252, w: 200, h: 16, kind: 'bridge', oneWay: true },
     );
-    this.addBouncePad(dx + 2560, f, 58, -820);
-    this.addBouncePad(dx + 3780, f, 58, -820);
+    this.addBouncePad(dx + 2600, f, 54, -820);
+    this.addBouncePad(dx + 3746, f, 54, -820);
 
     // Victory sprint exit (dx + 4100..5500)
     this.platforms.push(
@@ -1241,10 +1253,19 @@ export class Stage implements StageLike {
 
       if (isMidDeck) {
         this.platforms.push(
-          { x: 220, y, w: 1160, h: 22, kind: 'bridge', oneWay: true },
+          { x: 160, y, w: 1280, h: 24, kind: 'arena', oneWay: true },
           { x: 380, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
           { x: 1040, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
         );
+        this.midBossArena = {
+          minX: 160,
+          maxX: 1440,
+          minY: y - 490,
+          maxY: y + 90,
+          floorY: y,
+          triggerMinY: y - 310,
+          triggerMaxY: y + 30,
+        };
         this.addBouncePad(770, y, 62, -820);
       } else if (isExpress) {
         // High-speed express lift zone: smaller side pads + super bounce pads
@@ -1430,10 +1451,19 @@ export class Stage implements StageLike {
 
       if (isMidCavern) {
         this.platforms.push(
-          { x: 180, y, w: 1080, h: 22, kind: 'bridge', oneWay: true },
+          { x: 140, y, w: 1320, h: 24, kind: 'arena', oneWay: true },
           { x: 340, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
           { x: 960, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
         );
+        this.midBossArena = {
+          minX: 140,
+          maxX: 1460,
+          minY: y - 485,
+          maxY: y + 95,
+          floorY: y,
+          triggerMinY: y - 345,
+          triggerMaxY: y + 25,
+        };
         this.addBouncePad(740, y, 56, -740);
         idx++;
         continue;

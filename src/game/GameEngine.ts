@@ -25,6 +25,8 @@ import {
   LOGICAL_W,
   MidBossHudState,
   PickupKind,
+  PLAYER_COLOR_PALETTE,
+  Rect,
   SplitMode,
   StageId,
   StagePickup,
@@ -110,9 +112,12 @@ export class GameEngine {
   private lastAcquiredWeapon: WeaponId | null = null;
   /** Countdown to 'clear' phase after boss defeat (null = not pending) */
   private clearDelay: number | null = null;
+  private clearAutoReturnTimer: number | null = null;
   private gameOverDelay: number | null = null;
   private allDownRespawnDelay: number | null = null;
   private pickupAutoTimer = 0;
+  private midBossLocked = false;
+  private midBossDefeated = false;
   private paused = false;
   private pauseCursor = 0;
   private pickups: StagePickup[] = [];
@@ -430,6 +435,7 @@ export class GameEngine {
     this.sound.unlock();
     this.paused = false;
     this.bgm.setDucked(false);
+    this.clearAutoReturnTimer = null;
     this.phase = phase;
     if (phase === 'title') {
       this.titleConfirmNewGame = false;
@@ -483,8 +489,11 @@ export class GameEngine {
     this.weaponBanner = null;
     this.lastAcquiredWeapon = null;
     this.clearDelay = null;
+    this.clearAutoReturnTimer = null;
     this.gameOverDelay = null;
     this.allDownRespawnDelay = null;
+    this.midBossLocked = false;
+    this.midBossDefeated = false;
     this.warpEffects = [];
     this.input.spreadMode = false;
     this.secretHintFired = false;
@@ -643,6 +652,41 @@ export class GameEngine {
     this.setPlayerHero(playerId, next);
   }
 
+  public cyclePlayerColor(playerId: number, delta: 1 | -1): void {
+    const p = this.players[playerId];
+    if (!p) return;
+    const total = PLAYER_COLOR_PALETTE.length;
+    const usedByOthers = new Set(
+      this.players.filter((other) => other.id !== playerId).map((other) => other.colorIndex),
+    );
+    let next = p.colorIndex;
+    for (let step = 0; step < total; step++) {
+      next = (next + delta + total) % total;
+      if (!usedByOthers.has(next)) {
+        if (next !== p.colorIndex) {
+          p.setColorIndex(next);
+          this.sound.play('uiMove');
+          this.emitState();
+        }
+        return;
+      }
+    }
+  }
+
+  private pickUnusedColorIndex(): number {
+    const used = new Set(this.players.map((p) => p.colorIndex));
+    for (let i = 0; i < PLAYER_COLOR_PALETTE.length; i++) {
+      if (!used.has(i)) return i;
+    }
+    return this.players.length % PLAYER_COLOR_PALETTE.length;
+  }
+
+  private getActiveLockedArenaRect(): Rect | null {
+    if (!this.midBossLocked || !this.stage.midBossArena) return null;
+    const a = this.stage.midBossArena;
+    return { x: a.minX, y: a.minY, w: a.maxX - a.minX, h: a.maxY - a.minY };
+  }
+
   public triggerAttack(playerId = 0, chargeLevel: 0 | 1 | 2 = 0): void {
     const p = this.players[playerId];
     if (!p || p.downed) return;
@@ -746,6 +790,7 @@ export class GameEngine {
         const heroId = HERO_DEFAULT_ORDER[i % HERO_DEFAULT_ORDER.length];
         const spawnX = Math.max(80, Math.min(this.stage.width - 80, anchor.x + i * 56));
         const p = new Player(i, heroId, spawnX, anchor.y);
+        p.setColorIndex(this.pickUnusedColorIndex());
         p.warpTargetId = i === 0 ? Math.min(1, clamped - 1) : 0;
         this.players.push(p);
       }
@@ -927,12 +972,12 @@ export class GameEngine {
         const toucher = this.players.find(
           (p) => !p.downed && Math.abs(p.x - pk.x) < 30 && Math.abs(p.y - 22 - (pk.y - 22)) < 50,
         );
-        if (toucher || this.pickupAutoTimer > 8) {
+        if (toucher || this.pickupAutoTimer > 4.5) {
           pk.state = 'collected';
           pk.collectTimer = 0.6;
           this.unlockWeapon(pk.weaponId);
           this.combat.spawnRing(pk.x, pk.y - 22, 60, pk.color, 0.5);
-          this.clearDelay = 2.4;
+          this.clearDelay = 2.0;
         }
       } else {
         pk.collectTimer -= dt;
@@ -943,8 +988,9 @@ export class GameEngine {
       this.clearDelay -= dt;
       if (this.clearDelay <= 0) {
         this.clearDelay = null;
-    this.gameOverDelay = null;
+        this.gameOverDelay = null;
         this.phase = 'clear';
+        this.clearAutoReturnTimer = 3.2;
         this.syncBgmTrack();
         this.sound.play('linkBurst');
         this.narration.announce('ミッションクリア！', 'narration');
@@ -980,6 +1026,7 @@ export class GameEngine {
       players: this.players.map((p) => ({
         id: p.id,
         heroId: p.heroId,
+        colorIndex: p.colorIndex,
         x: Math.round(p.x),
         y: Math.round(p.y),
         hp: Math.round(p.hp),
@@ -1360,10 +1407,22 @@ export class GameEngine {
         this.cyclePlayerHero(0, -1);
       } else if (e.code === 'KeyD') {
         this.cyclePlayerHero(0, 1);
+      } else if (e.code === 'KeyW') {
+        e.preventDefault();
+        this.cyclePlayerColor(0, -1);
+      } else if (e.code === 'KeyS') {
+        e.preventDefault();
+        this.cyclePlayerColor(0, 1);
       } else if (e.code === 'ArrowLeft' && this.players.length >= 2) {
         this.cyclePlayerHero(1, -1);
       } else if (e.code === 'ArrowRight' && this.players.length >= 2) {
         this.cyclePlayerHero(1, 1);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        this.cyclePlayerColor(this.players.length >= 2 ? 1 : 0, -1);
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        this.cyclePlayerColor(this.players.length >= 2 ? 1 : 0, 1);
       } else if (e.code === 'Digit1') {
         this.setPlayerCount(1);
       } else if (e.code === 'Digit2') {
@@ -1535,6 +1594,8 @@ export class GameEngine {
             if (i >= this.players.length) {
               this.setPlayerCount(i + 1);
               this.sound.play('uiConfirm');
+            } else if (ly <= 132) {
+              this.cyclePlayerColor(i, 1);
             } else {
               const dir: 1 | -1 = lx < cx + cardW * 0.35 ? -1 : 1;
               this.cyclePlayerHero(i, dir);
@@ -1571,6 +1632,25 @@ export class GameEngine {
     }
 
     this.updateWeaponReward(dt);
+
+    // Auto-return to Stage Select after boss clear / ending presentation finishes
+    if ((this.phase === 'clear' || this.phase === 'ending') && this.clearAutoReturnTimer !== null) {
+      this.clearAutoReturnTimer -= dt;
+      if (this.clearAutoReturnTimer <= 0) {
+        this.clearAutoReturnTimer = null;
+        this.weaponPickup = null;
+        this.clearDelay = null;
+        this.gameOverDelay = null;
+        this.enemies.reset();
+        this.combat.reset();
+        this.bossLocked = false;
+        this.bossGateTriggered = false;
+        this.midBossLocked = false;
+        this.setPhase('stage_select');
+        this.input.endFrame();
+        return;
+      }
+    }
 
     // Gentle idle animation & gamepad navigation on non-playing screens
     if (this.phase !== 'playing') {
@@ -1623,6 +1703,10 @@ export class GameEngine {
             this.cyclePlayerHero(act.slot, -1);
           } else if (act.right) {
             this.cyclePlayerHero(act.slot, 1);
+          } else if (act.up) {
+            this.cyclePlayerColor(act.slot, -1);
+          } else if (act.down) {
+            this.cyclePlayerColor(act.slot, 1);
           } else if (act.confirm) {
             this.startFromSquadSelect();
             break;
@@ -1794,6 +1878,48 @@ export class GameEngine {
       }
 
       const events = p.update(dt, snap, this.stage);
+
+      // Physical containment walls while Mid-Boss or Boss arena is sealed
+      if (this.midBossLocked && this.stage.midBossArena) {
+        const a = this.stage.midBossArena;
+        const padX = p.width * 0.5 + 10;
+        if (p.x < a.minX + padX) {
+          p.x = a.minX + padX;
+          if (p.vx < 0) p.vx = 0;
+        } else if (p.x > a.maxX - padX) {
+          p.x = a.maxX - padX;
+          if (p.vx > 0) p.vx = 0;
+        }
+        if (this.stage.layout !== 'horizontal') {
+          if (p.y > a.floorY) {
+            p.y = a.floorY;
+            p.vy = 0;
+            p.grounded = true;
+            p.jumpsRemaining = p.maxJumps;
+          } else if (p.y - p.height < a.minY + 8) {
+            p.y = a.minY + p.height + 8;
+            if (p.vy < 0) p.vy = 0;
+          }
+        }
+      } else if (this.bossLocked) {
+        if (this.stage.layout === 'horizontal') {
+          const minX = this.stage.bossArenaStartX + p.width * 0.5 + 8;
+          if (p.x < minX) {
+            p.x = minX;
+            if (p.vx < 0) p.vx = 0;
+          }
+        } else {
+          if (p.y > this.stage.bossFloorY) {
+            p.y = this.stage.bossFloorY;
+            p.vy = 0;
+            p.grounded = true;
+            p.jumpsRemaining = p.maxJumps;
+          } else if (p.y - p.height < this.stage.bossArenaMinY + 8) {
+            p.y = this.stage.bossArenaMinY + p.height + 8;
+            if (p.vy < 0) p.vy = 0;
+          }
+        }
+      }
       if (events.jumped || events.doubleJumped) {
         this.sound.play('jump');
       }
@@ -1925,6 +2051,73 @@ export class GameEngine {
     // Secret room hint & Upgrade Capsule trigger
     this.updateSecretRoom();
 
+    // Sealed Mid-Boss Arena trigger: lock area physically until Dark Rival is defeated!
+    if (
+      this.stage.midBossArena &&
+      !this.midBossLocked &&
+      !this.midBossDefeated &&
+      !this.bossLocked &&
+      this.enemies.hasAliveMidBoss()
+    ) {
+      const a = this.stage.midBossArena;
+      const alive = this.players.filter((p) => !p.downed);
+      const entered = alive.some((p) => {
+        if (this.stage.layout === 'horizontal') {
+          return p.x >= a.minX + 48 && p.x <= a.maxX - 48;
+        }
+        return (
+          p.x >= a.minX &&
+          p.x <= a.maxX &&
+          p.y >= (a.triggerMinY ?? a.minY) &&
+          p.y <= (a.triggerMaxY ?? a.floorY)
+        );
+      });
+      if (entered) {
+        this.midBossLocked = true;
+        this.enemies.activateMidBoss();
+        for (let i = 0; i < this.players.length; i++) {
+          const pl = this.players[i];
+          const outside =
+            pl.x < a.minX + 24 ||
+            pl.x > a.maxX - 24 ||
+            (this.stage.layout !== 'horizontal' && (pl.y < a.minY || pl.y > a.maxY));
+          if (outside) {
+            this.warpEffects.push({
+              x: pl.x,
+              y: pl.y,
+              accentColor: pl.accentColor,
+              life: 0.45,
+              maxLife: 0.45,
+              kind: 'depart',
+            });
+            pl.x = a.minX + 120 + i * 44;
+            pl.y = a.floorY;
+            pl.vx = 0;
+            pl.vy = 0;
+            pl.invulnTimer = Math.max(pl.invulnTimer, 1.5);
+            this.warpEffects.push({
+              x: pl.x,
+              y: pl.y,
+              accentColor: pl.accentColor,
+              life: 0.55,
+              maxLife: 0.55,
+              kind: 'arrive',
+            });
+          }
+        }
+        this.sound.play('bossAlarm');
+        this.story.showRadio(
+          {
+            speaker: 'hq',
+            speakerName: 'ALERT // LOCKDOWN',
+            text: 'ダークライバル強襲！撃破するまでエリアを物理封鎖する！',
+            accentColor: '#ff3868',
+          },
+          4.2,
+        );
+      }
+    }
+
     // Update union-AI enemies & boss gate auto-merge
     const activeRects = this.camera.getActiveCameraRects();
     const enemyResult = this.enemies.update(dt, this.players, activeRects, this.combat);
@@ -1938,11 +2131,27 @@ export class GameEngine {
     if (enemyResult.killedEnemies.length > 0) {
       for (const kill of enemyResult.killedEnemies) {
         if (kill.kind === 'miniboss') {
+          this.midBossLocked = false;
+          this.midBossDefeated = true;
+          if (this.stage.midBossArena) {
+            const a = this.stage.midBossArena;
+            this.combat.spawnRing(a.minX, a.floorY - 90, 95, '#ff3868', 0.65);
+            this.combat.spawnRing(a.maxX, a.floorY - 90, 95, '#ff3868', 0.65);
+          }
           this.spawnPickup('hp_large', kill.x - 26, kill.y - 24, -220);
           this.spawnPickup('stock_up', kill.x + 26, kill.y - 24, -240);
           this.combat.addLinkGauge(30);
-          this.combat.spawnPopup(kill.x, kill.y - 84, 'MID-BOSS DEFEATED!', '#ffd84d', 1.25, 'warp');
+          this.combat.spawnPopup(kill.x, kill.y - 84, 'MID-BOSS DEFEATED! AREA UNLOCKED', '#ffd84d', 1.2, 'warp');
           this.sound.play('linkBurst');
+          this.story.showRadio(
+            {
+              speaker: 'hq',
+              speakerName: 'OP: SERA',
+              text: 'ダークライバル撃破確認！エリア封鎖を解除した。前進せよ！',
+              accentColor: '#10ffb0',
+            },
+            3.6,
+          );
         } else if (kill.kind !== 'boss') {
           const r = Math.random();
           if (r < 0.07) {
@@ -2016,6 +2225,7 @@ export class GameEngine {
           'PROLOGUE DEBRIEF',
           () => {
             this.phase = 'clear';
+            this.clearAutoReturnTimer = 3.2;
             this.sound.play('linkBurst');
           },
           true,
@@ -2028,6 +2238,7 @@ export class GameEngine {
           'MISSION COMPLETE // TRUE ENDING',
           () => {
             this.phase = 'ending';
+            this.clearAutoReturnTimer = 6.5;
             this.sound.play('linkBurst');
           },
           true,
@@ -2067,7 +2278,14 @@ export class GameEngine {
     }
 
     // Update dynamic camera system
-    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, dt);
+    this.camera.update(
+      this.players,
+      this.stage,
+      this.splitMode,
+      this.bossLocked,
+      dt,
+      this.getActiveLockedArenaRect(),
+    );
   }
 
   private updateRescueRevive(dt: number): void {
@@ -2245,6 +2463,8 @@ export class GameEngine {
         areaBanner: this.areaBanner,
         currentZoneIndex: this.currentZoneIndex,
         stageProgress: this.stage.getProgressRatio(this.players),
+        midBossLocked: this.midBossLocked,
+        clearAutoReturnTimer: this.clearAutoReturnTimer,
       },
       this.combat.getRenderData(),
       this.enemies.enemies,

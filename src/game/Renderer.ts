@@ -20,6 +20,7 @@ import {
   MovingPlatform,
   PhasePlatform,
   Platform,
+  PLAYER_COLOR_PALETTE,
   PlayerState,
   RadioCommsState,
   RenderContextData,
@@ -408,8 +409,8 @@ export class Renderer {
     const jumpId = useJumpSprite ? this.getHeroAssetId(p.heroId, true) : null;
     const idleId = this.getHeroAssetId(p.heroId, false);
     const sprite = !silhouetteOnly
-      ? (jumpId ? this.assetManager?.getPlayerSprite(jumpId, p.id) : null) ??
-        (idleId ? this.assetManager?.getPlayerSprite(idleId, p.id) : null)
+      ? (jumpId ? this.assetManager?.getPlayerSprite(jumpId, p.colorIndex) : null) ??
+        (idleId ? this.assetManager?.getPlayerSprite(idleId, p.colorIndex) : null)
       : null;
     if (!sprite) {
       const scale = targetHeight / HERO_DRAW_HEIGHT;
@@ -686,6 +687,11 @@ export class Renderer {
       );
     }
 
+    // Sealed Mid-Boss Arena containment barriers
+    if (data.midBossLocked && data.stage.midBossArena) {
+      this.renderMidBossBarriers(ctx, data.stage, data.time);
+    }
+
     // Depart warp pillars behind players
     for (const ef of data.warpEffects) {
       if (ef.kind === 'depart') this.renderWarpEffect(ctx, ef);
@@ -898,6 +904,7 @@ export class Renderer {
       const fakePlayer: PlayerState = {
         id: i,
         heroId: s.heroId,
+        colorIndex: 0,
         accentColor: s.accent,
         x: s.x,
         y: s.y,
@@ -1110,7 +1117,7 @@ export class Renderer {
     ctx.font = 'bold 9px "Consolas", "Courier New", monospace';
     ctx.fillStyle = '#00f0ff';
     ctx.fillText(
-      `6 HEROES  //  DUPLICATES ALLOWED  //  ACTIVE: ${data.players.length}P  //  CLICK CARD OR [A/D] [←/→]`,
+      `6 HEROES  //  6 COLORS (NO DUPLICATES)  //  ACTIVE: ${data.players.length}P  //  [◀▶] HERO  [▲▼] COLOR`,
       LOGICAL_W * 0.5,
       43,
     );
@@ -1156,8 +1163,6 @@ export class Renderer {
       ctx.restore();
     }
 
-    const accentNames = ['CYAN', 'EMERALD', 'AMBER', 'MAGENTA'];
-    const accentColors = ['#00f0ff', '#10ffb0', '#ffb820', '#ff38c8'];
     const roleTags: Record<HeroId, string> = {
       ray: 'GUNBLADE • SLASH WAVE',
       axel: 'BUSTER • PIERCE BEAM',
@@ -1177,7 +1182,8 @@ export class Renderer {
     for (let slot = 0; slot < 4; slot++) {
       const cx = startX + slot * (cardW + gap);
       const p = data.players.find((pl) => pl.id === slot);
-      const accent = accentColors[slot];
+      const colorOpt = p ? PLAYER_COLOR_PALETTE[p.colorIndex] ?? PLAYER_COLOR_PALETTE[0] : PLAYER_COLOR_PALETTE[slot % PLAYER_COLOR_PALETTE.length];
+      const accent = p ? p.accentColor : colorOpt.hex;
 
       ctx.save();
       if (p) {
@@ -1210,8 +1216,8 @@ export class Renderer {
 
         ctx.textAlign = 'right';
         ctx.font = 'bold 9px "Consolas", "Courier New", monospace';
-        ctx.fillStyle = `${accent}dd`;
-        ctx.fillText(`${accentNames[slot]} • HP ${prof.hp}`, cx + cardW - 12, cardY + 16);
+        ctx.fillStyle = `${accent}ee`;
+        ctx.fillText(`▲ ${colorOpt.name} ▼  HP ${prof.hp}`, cx + cardW - 10, cardY + 16);
 
         // Glowing hangar pedestal behind hero
         const pedX = cx + cardW * 0.5;
@@ -1261,13 +1267,13 @@ export class Renderer {
 
         // Japanese hero title + control hint
         ctx.font = '8px "Consolas", "Courier New", monospace';
-        ctx.fillStyle = 'rgba(180, 220, 255, 0.65)';
+        ctx.fillStyle = 'rgba(180, 220, 255, 0.72)';
         const hint =
           slot === 0
-            ? 'KEYS: A/D • CLICK TO CYCLE'
+            ? '[A/D] キャラ  [W/S] 色  (上クリック可)'
             : slot === 1
-              ? 'KEYS: ←/→ • CLICK TO CYCLE'
-              : 'PAD / CLICK TO CYCLE';
+              ? '[←/→] キャラ  [↑/↓] 色  (上クリック可)'
+              : 'PAD 左右:キャラ 上下:色';
         ctx.fillText(hint, pedX, cardY + 266);
       } else {
         // Inactive empty hangar bay slot
@@ -3081,6 +3087,41 @@ export class Renderer {
       }
       ctx.restore();
     }
+  }
+
+  private renderMidBossBarriers(ctx: CanvasRenderingContext2D, stage: StageLike, time: number): void {
+    const a = stage.midBossArena;
+    if (!a) return;
+    const pulse = 0.65 + 0.35 * Math.sin(time * 9);
+    const wallTop = stage.layout === 'horizontal' ? stage.floorY - 430 : a.minY;
+    const wallH = Math.max(80, a.floorY - wallTop + 20);
+
+    ctx.save();
+    for (const wx of [a.minX, a.maxX]) {
+      const grad = ctx.createLinearGradient(wx - 12, 0, wx + 12, 0);
+      grad.addColorStop(0, 'rgba(255, 36, 90, 0)');
+      grad.addColorStop(0.5, `rgba(255, 50, 100, ${0.58 * pulse})`);
+      grad.addColorStop(1, 'rgba(255, 36, 90, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(wx - 12, wallTop, 24, wallH);
+
+      ctx.fillStyle = `rgba(255, 110, 150, ${0.85 * pulse})`;
+      ctx.fillRect(wx - 2, wallTop, 4, wallH);
+
+      ctx.font = '900 9px "Consolas", "Courier New", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ff98b4';
+      ctx.fillText('LOCKED', wx, wallTop + 18);
+    }
+
+    if (stage.layout !== 'horizontal') {
+      // Top & bottom sealing beams for vertical Mid-Boss chambers
+      ctx.fillStyle = `rgba(255, 45, 95, ${0.42 * pulse})`;
+      ctx.fillRect(a.minX, a.minY, a.maxX - a.minX, 8);
+      ctx.fillRect(a.minX, a.floorY + 22, a.maxX - a.minX, 8);
+    }
+    ctx.restore();
   }
 
   private renderMidBossBar(
@@ -5642,7 +5683,15 @@ export class Renderer {
 
     ctx.font = 'bold 12px "Consolas", "Courier New", monospace';
     ctx.fillStyle = '#bfefff';
-    ctx.fillText('ENTER / A: STAGE SELECT   //   R / -: RESTART', LOGICAL_W * 0.5, data.lastAcquiredWeapon ? 372 : 322);
+    const autoSec =
+      data.clearAutoReturnTimer != null && data.clearAutoReturnTimer > 0
+        ? Math.ceil(data.clearAutoReturnTimer)
+        : null;
+    const footer =
+      autoSec !== null
+        ? `STAGE SELECT へ自動移動 (${autoSec}s)   //   ENTER: 今すぐ移動   //   R: 再挑戦`
+        : 'ENTER / A: STAGE SELECT   //   R / -: RESTART';
+    ctx.fillText(footer, LOGICAL_W * 0.5, data.lastAcquiredWeapon ? 372 : 322);
     ctx.restore();
   }
 

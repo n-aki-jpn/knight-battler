@@ -86,7 +86,9 @@ export class CameraSystem {
     splitMode: SplitMode,
     bossLocked: boolean,
     dt = 1 / 60,
+    lockedArena: Rect | null = null,
   ): void {
+    const arenaLocked = bossLocked || Boolean(lockedArena);
     const active = players.filter((p) => !p.downed);
     const group = active.length > 0 ? active : players;
 
@@ -122,7 +124,7 @@ export class CameraSystem {
     const bboxH = maxY - minY;
 
     // Split decision with debounce (split must hold SPLIT_DEBOUNCE before starting)
-    if (players.length <= 1 || bossLocked) {
+    if (players.length <= 1 || arenaLocked) {
       this.isSplit = false;
       this.splitHold = 0;
     } else if (!this.isSplit) {
@@ -162,7 +164,7 @@ export class CameraSystem {
 
     // 2. Smooth 3x zoom-out (1.5x wider than 2x) before split
     const targetZoom =
-      players.length <= 1 || bossLocked
+      players.length <= 1 || arenaLocked
         ? 1.0
         : clamp(Math.min(LOGICAL_W / (bboxW + 360), LOGICAL_H / (bboxH + 225)), MIN_CAMERA_ZOOM, 1.0);
     if (!this.initialized) {
@@ -190,6 +192,7 @@ export class CameraSystem {
       viewH,
       stage,
       bossLocked,
+      lockedArena,
     );
     if (!this.initialized) {
       this.mergedCam.x = mTarget.x;
@@ -205,6 +208,7 @@ export class CameraSystem {
       viewH,
       stage,
       bossLocked,
+      lockedArena,
     );
     this.mergedCam.x = finalCam.x;
     this.mergedCam.y = finalCam.y;
@@ -405,7 +409,18 @@ export class CameraSystem {
     viewH: number,
     stage: StageLike,
     bossLocked: boolean,
+    lockedArena: Rect | null = null,
   ): { x: number; y: number } {
+    if (lockedArena && !bossLocked) {
+      const minX = lockedArena.x;
+      const maxX = Math.max(minX, lockedArena.x + lockedArena.w - viewW);
+      const minY = lockedArena.y;
+      const maxY = Math.max(minY, lockedArena.y + lockedArena.h - viewH);
+      return {
+        x: clamp(x, minX, maxX),
+        y: clamp(y, minY, maxY),
+      };
+    }
     if (bossLocked && stage.layout !== 'horizontal') {
       const maxX = Math.max(0, stage.width - viewW);
       const minY = stage.bossArenaMinY;

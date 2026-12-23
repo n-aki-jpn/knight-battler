@@ -154,6 +154,18 @@ export class EnemySystem {
     }
   }
 
+  public activateMidBoss(): void {
+    const mb = this.enemies.find((e) => e.kind === 'miniboss' && !e.dead && e.hp > 0);
+    if (mb) {
+      mb.active = true;
+      mb.targetable = true;
+    }
+  }
+
+  public hasAliveMidBoss(): boolean {
+    return this.enemies.some((e) => e.kind === 'miniboss' && !e.dead && e.hp > 0);
+  }
+
   public reset(): void {
     this.enemies = [];
     this.boss = null;
@@ -249,7 +261,9 @@ export class EnemySystem {
             this.addBomber(dx + 1120, f - 220, dx + 860, dx + 1380, zs);
             this.addSniper(dx + 1880, f - 170, dx + 1740, dx + 2120, zs);
             if (cfg.midBossHero && cfg.midBossName) {
-              this.addMidBoss(dx + 3200, f, dx + 2560, dx + 3840, cfg.midBossHero, cfg.midBossName, s);
+              const mbMinX = this.stage.midBossArena ? this.stage.midBossArena.minX + 60 : dx + 2640;
+              const mbMaxX = this.stage.midBossArena ? this.stage.midBossArena.maxX - 60 : dx + 3760;
+              this.addMidBoss(dx + 3200, f, mbMinX, mbMaxX, cfg.midBossHero, cfg.midBossName, s);
             } else {
               this.addShielder(dx + 3050, f, dx + 2680, dx + 3400, zs);
               this.addCharger(dx + 3380, f, dx + 3020, dx + 3720, zs);

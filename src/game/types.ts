@@ -103,6 +103,22 @@ export const HERO_PROFILES: Record<HeroId, HeroProfile> = {
   },
 };
 
+export interface PlayerColorOption {
+  name: string;
+  hex: string;
+  /** Target hue in degrees for sprite recoloring, or null for original base sprite */
+  hueDeg: number | null;
+}
+
+export const PLAYER_COLOR_PALETTE: readonly PlayerColorOption[] = [
+  { name: 'CYAN', hex: '#00f0ff', hueDeg: null },
+  { name: 'EMERALD', hex: '#10ffb0', hueDeg: 152 },
+  { name: 'AMBER', hex: '#ffb820', hueDeg: 38 },
+  { name: 'MAGENTA', hex: '#ff38c8', hueDeg: 316 },
+  { name: 'CRIMSON', hex: '#ff4455', hueDeg: 352 },
+  { name: 'VIOLET', hex: '#a864ff', hueDeg: 268 },
+] as const;
+
 export const PLAYER_ACCENT_COLORS = [
   '#00f0ff', // 1P Cyan
   '#10ffb0', // 2P Emerald
@@ -262,6 +278,7 @@ export interface InputSnapshot {
 export interface PlayerState {
   id: number;
   heroId: HeroId;
+  colorIndex: number;
   accentColor: string;
   x: number; // hitbox center X
   y: number; // hitbox bottom (feet) Y
@@ -314,6 +331,7 @@ export interface DebugConfig {
 export interface PlayerSummarySnapshot {
   id: number;
   heroId: HeroId;
+  colorIndex: number;
   x: number;
   y: number;
   hp: number;
@@ -653,6 +671,16 @@ export interface MidBossHudState {
   accentColor: string;
 }
 
+export interface MidBossArenaSpec {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  floorY: number;
+  triggerMinY?: number;
+  triggerMaxY?: number;
+}
+
 export interface StageLike {
   stageId: StageId;
   layout: StageLayout;
@@ -681,6 +709,7 @@ export interface StageLike {
   laserGates: LaserGate[];
   icePlatforms?: boolean;
   secretRoom: SecretRoomSpec | null;
+  midBossArena: MidBossArenaSpec | null;
   zones: StageZoneMeta[];
 }
 
@@ -735,6 +764,8 @@ export interface RenderContextData {
   areaBanner?: AreaBannerState | null;
   currentZoneIndex?: number;
   stageProgress?: number;
+  midBossLocked?: boolean;
+  clearAutoReturnTimer?: number | null;
 }
 
 export interface GameDebugHandle {

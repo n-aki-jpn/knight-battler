@@ -1,5 +1,7 @@
 import { BOSS_DRAW_HEIGHT, ENEMY_DRAW_HEIGHT, HERO_DRAW_HEIGHT } from './types';
 
+import { PLAYER_COLOR_PALETTE } from './types';
+
 export type AssetId =
   | 'ray_idle'
   | 'ray_jump'
@@ -563,17 +565,18 @@ export class AssetManager {
   }
 
   /**
-   * Returns a cached hue-shifted variant for 2P (Emerald), 3P (Amber), 4P (Magenta).
+   * Returns a cached hue-shifted variant matching PLAYER_COLOR_PALETTE[colorIndex].
    * Skin tones and low-saturation grays/blacks/whites are preserved.
    */
-  public getPlayerSprite(id: AssetId, playerSlot: number): HTMLCanvasElement | null {
+  public getPlayerSprite(id: AssetId, colorIndex: number): HTMLCanvasElement | null {
     const base = this.getSprite(id);
-    if (!base || playerSlot <= 0) return base;
-    const key = `${id}:${playerSlot}`;
+    const opt = PLAYER_COLOR_PALETTE[colorIndex];
+    if (!base || !opt || opt.hueDeg === null) return base;
+    const key = `${id}:c${colorIndex}`;
     const cached = this.paletteCache.get(key);
     if (cached) return cached;
 
-    const targetHueDeg = playerSlot === 1 ? 152 : playerSlot === 2 ? 38 : 316;
+    const targetHueDeg = opt.hueDeg;
     const canvas = document.createElement('canvas');
     canvas.width = base.width;
     canvas.height = base.height;
