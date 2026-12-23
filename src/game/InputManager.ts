@@ -155,6 +155,8 @@ export class InputManager {
   ];
   private aiTimers: number[] = [0, 0, 0, 0];
   private aiDir: number[] = [1, 1, -1, 1];
+  private remoteInputs = new Map<number, InputSnapshot>();
+  private remoteOwnedSlots = new Set<number>();
   private keyDownHandler: (e: KeyboardEvent) => void;
   private keyUpHandler: (e: KeyboardEvent) => void;
   private blurHandler: () => void;
@@ -424,12 +426,114 @@ export class InputManager {
     return actions;
   }
 
+  public setRemoteInput(playerId: number, pkt: InputSnapshot): void {
+    this.remoteOwnedSlots.add(playerId);
+    const prev = this.remoteInputs.get(playerId);
+    if (!prev) {
+      this.remoteInputs.set(playerId, { ...pkt });
+      return;
+    }
+    prev.moveX = pkt.moveX;
+    prev.moveY = pkt.moveY;
+    prev.jumpHeld = pkt.jumpHeld;
+    prev.attackHeld = pkt.attackHeld;
+    prev.jumpPressed = prev.jumpPressed || pkt.jumpPressed;
+    prev.attackPressed = prev.attackPressed || pkt.attackPressed;
+    prev.attackReleased = prev.attackReleased || pkt.attackReleased;
+    prev.dashPressed = prev.dashPressed || pkt.dashPressed;
+    prev.warpPressed = prev.warpPressed || pkt.warpPressed;
+    prev.linkPressed = prev.linkPressed || pkt.linkPressed;
+    prev.targetSwitchPressed = prev.targetSwitchPressed || pkt.targetSwitchPressed;
+    prev.weaponSwitchPressed = prev.weaponSwitchPressed || pkt.weaponSwitchPressed;
+  }
+
+  public clearRemoteInput(playerId: number): void {
+    this.remoteOwnedSlots.delete(playerId);
+    this.remoteInputs.delete(playerId);
+  }
+
+  public clearAllRemoteInputs(): void {
+    this.remoteOwnedSlots.clear();
+    this.remoteInputs.clear();
+  }
+
+  public sampleLocalSlot0Input(): InputSnapshot {
+    const input = emptyInput();
+    const left = this.isHeld('KeyA');
+    const right = this.isHeld('KeyD');
+    input.moveX = (right ? 1 : 0) - (left ? 1 : 0);
+    input.moveY = (this.isHeld('KeyS') ? 1 : 0) - (this.isHeld('KeyW') ? 1 : 0);
+    input.jumpHeld = this.isHeld('KeyW');
+    input.jumpPressed = this.wasPressed('KeyW');
+    input.attackHeld = this.isHeld('KeyF');
+    input.attackPressed = this.wasPressed('KeyF');
+    input.attackReleased = this.wasReleased('KeyF');
+    input.dashPressed = this.wasPressed('KeyG');
+    input.warpPressed = this.wasPressed('KeyR');
+    input.linkPressed = this.wasPressed('KeyT');
+    input.targetSwitchPressed = this.wasPressed('KeyQ');
+    input.weaponSwitchPressed = this.wasPressed('KeyE');
+
+    this.mergeGamepad(0, input);
+    this.mergeTouchSlot0(input);
+    return input;
+  }
+
+  private mergeTouchSlot0(input: InputSnapshot): void {
+    if (!this.touchState.active) return;
+    const t = this.touchState;
+    const p = this.touchPrev;
+    if (Math.abs(t.moveX) > 0.05) input.moveX = t.moveX;
+    if (Math.abs(t.moveY) > 0.05) input.moveY = t.moveY;
+    if (t.jump) input.jumpHeld = true;
+    if (t.jump && !p.jump) input.jumpPressed = true;
+    if (t.attack) input.attackHeld = true;
+    if (t.attack && !p.attack) input.attackPressed = true;
+    if (!t.attack && p.attack) input.attackReleased = true;
+    if (t.dash && !p.dash) input.dashPressed = true;
+    if (t.warp && !p.warp) input.warpPressed = true;
+    if (t.targetSwitch && !p.targetSwitch) input.targetSwitchPressed = true;
+    if (t.link && !p.link) input.linkPressed = true;
+    if (t.weaponSwitch && !p.weaponSwitch) input.weaponSwitchPressed = true;
+
+    p.jump = t.jump;
+    p.attack = t.attack;
+    p.dash = t.dash;
+    p.warp = t.warp;
+    p.targetSwitch = t.targetSwitch;
+    p.link = t.link;
+    p.weaponSwitch = t.weaponSwitch;
+    p.pause = t.pause;
+    p.left = t.moveX < -0.5;
+    p.right = t.moveX > 0.5;
+    p.up = t.moveY < -0.5;
+    p.down = t.moveY > 0.5;
+    p.confirm = t.attack || t.jump;
+    p.cancel = t.dash;
+  }
+
   public pollPlayer(
     playerId: number,
     player: PlayerState,
     allPlayers: PlayerState[],
     dt: number,
   ): InputSnapshot {
+    // Online Guest input forwarded to Host
+    if (this.remoteOwnedSlots.has(playerId)) {
+      const stored = this.remoteInputs.get(playerId);
+      if (!stored) return emptyInput();
+      const out = { ...stored };
+      stored.jumpPressed = false;
+      stored.attackPressed = false;
+      stored.attackReleased = false;
+      stored.dashPressed = false;
+      stored.warpPressed = false;
+      stored.linkPressed = false;
+      stored.targetSwitchPressed = false;
+      stored.weaponSwitchPressed = false;
+      return out;
+    }
+
     // Debug AI controls 2P-4P when enabled
     if (this.aiEnabled && playerId > 0) {
       return this.pollAi(playerId, player, allPlayers, dt);
@@ -477,36 +581,8 @@ export class InputManager {
     this.mergeGamepad(playerId, input);
 
     // Virtual multi-touch gamepad (controls 1P on touch devices with zero click delay)
-    if (playerId === 0 && this.touchState.active) {
-      const t = this.touchState;
-      const p = this.touchPrev;
-      if (Math.abs(t.moveX) > 0.05) input.moveX = t.moveX;
-      if (Math.abs(t.moveY) > 0.05) input.moveY = t.moveY;
-      if (t.jump) input.jumpHeld = true;
-      if (t.jump && !p.jump) input.jumpPressed = true;
-      if (t.attack) input.attackHeld = true;
-      if (t.attack && !p.attack) input.attackPressed = true;
-      if (!t.attack && p.attack) input.attackReleased = true;
-      if (t.dash && !p.dash) input.dashPressed = true;
-      if (t.warp && !p.warp) input.warpPressed = true;
-      if (t.targetSwitch && !p.targetSwitch) input.targetSwitchPressed = true;
-      if (t.link && !p.link) input.linkPressed = true;
-      if (t.weaponSwitch && !p.weaponSwitch) input.weaponSwitchPressed = true;
-
-      p.jump = t.jump;
-      p.attack = t.attack;
-      p.dash = t.dash;
-      p.warp = t.warp;
-      p.targetSwitch = t.targetSwitch;
-      p.link = t.link;
-      p.weaponSwitch = t.weaponSwitch;
-      p.pause = t.pause;
-      p.left = t.moveX < -0.5;
-      p.right = t.moveX > 0.5;
-      p.up = t.moveY < -0.5;
-      p.down = t.moveY > 0.5;
-      p.confirm = t.attack || t.jump;
-      p.cancel = t.dash;
+    if (playerId === 0) {
+      this.mergeTouchSlot0(input);
     }
 
     return input;

@@ -87,10 +87,61 @@ export class CameraSystem {
     bossLocked: boolean,
     dt = 1 / 60,
     lockedArena: Rect | null = null,
+    focusPlayerId: number | null = null,
   ): void {
     const arenaLocked = bossLocked || Boolean(lockedArena);
     const active = players.filter((p) => !p.downed);
     const group = active.length > 0 ? active : players;
+
+    // Online Co-Op mode: always render full 800x450 single screen following local player
+    if (focusPlayerId !== null && players.length > 0) {
+      const target = players.find((p) => p.id === focusPlayerId) ?? players[0];
+      this.isSplit = false;
+      this.splitT = 0;
+      this.splitHold = 0;
+      this.layout = 'single';
+      this.zoom = 1.0;
+
+      const camTarget = this.clampWorldCam(
+        target.x - LOGICAL_W * 0.5,
+        target.y - 55 - LOGICAL_H * 0.5,
+        LOGICAL_W,
+        LOGICAL_H,
+        stage,
+        bossLocked,
+        lockedArena,
+      );
+      if (!this.initialized) {
+        this.mergedCam.x = camTarget.x;
+        this.mergedCam.y = camTarget.y;
+      } else {
+        this.mergedCam.x = damp(this.mergedCam.x, camTarget.x, 9.0, dt);
+        this.mergedCam.y = damp(this.mergedCam.y, camTarget.y, 8.0, dt);
+      }
+      const finalCam = this.clampWorldCam(
+        this.mergedCam.x,
+        this.mergedCam.y,
+        LOGICAL_W,
+        LOGICAL_H,
+        stage,
+        bossLocked,
+        lockedArena,
+      );
+      this.mergedCam.x = finalCam.x;
+      this.mergedCam.y = finalCam.y;
+      this.viewports = [
+        {
+          screen: { x: 0, y: 0, w: LOGICAL_W, h: LOGICAL_H },
+          world: { x: finalCam.x, y: finalCam.y, w: LOGICAL_W, h: LOGICAL_H },
+          playerId: target.id,
+          kind: 'merged',
+          label: `${target.id + 1}P ONLINE`,
+          accentColor: target.accentColor,
+        },
+      ];
+      this.initialized = true;
+      return;
+    }
 
     if (group.length === 0) {
       this.isSplit = false;

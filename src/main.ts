@@ -3,6 +3,7 @@ import { GameEngine } from './game/GameEngine';
 import { GameSnapshot } from './game/types';
 import { AssetStudio } from './ui/AssetStudio';
 import { GamepadGuide } from './ui/GamepadGuide';
+import { OnlineModal } from './ui/OnlineModal';
 import { TouchControls } from './ui/TouchControls';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -46,6 +47,8 @@ const btnSecret = document.getElementById('btn-secret') as HTMLButtonElement | n
 const btnDown = document.getElementById('btn-down') as HTMLButtonElement | null;
 const btnPad = document.getElementById('btn-pad') as HTMLButtonElement | null;
 const btnPadPub = document.getElementById('btn-pad-pub') as HTMLButtonElement | null;
+const btnOnline = document.getElementById('btn-online') as HTMLButtonElement | null;
+const btnOnlinePub = document.getElementById('btn-online-pub') as HTMLButtonElement | null;
 const btnTouch = document.getElementById('btn-touch') as HTMLButtonElement | null;
 const btnTouchPub = document.getElementById('btn-touch-pub') as HTMLButtonElement | null;
 const btnFullPub = document.getElementById('btn-full-pub') as HTMLButtonElement | null;
@@ -143,11 +146,30 @@ function syncHud(state: GameSnapshot): void {
 
 const instance = new GameEngine(canvas, syncHud);
 engine = instance;
+const onlineModal = new OnlineModal(instance.getCoopClient(), () => {
+  const st = instance.getOnlineStatus();
+  btnOnline?.classList.toggle('active', st.connected);
+  btnOnlinePub?.classList.toggle('active', st.connected);
+});
+instance.getCoopClient().addStatusListener((st) => {
+  const label = st.connected
+    ? `🌐 ${st.roomCode} (${st.slots.length}P${st.pingMs > 0 ? ` · ${st.pingMs}ms` : ''})`
+    : st.connecting
+      ? `🌐 Connecting...`
+      : '🌐 Online';
+  syncPair(btnOnline, btnOnlinePub, label, st.connected);
+});
+for (const b of [btnOnline, btnOnlinePub]) {
+  b?.addEventListener('click', () => {
+    onlineModal.toggle();
+  });
+}
 if (stageWrap) {
   touchControls = new TouchControls(stageWrap, instance.getInputManager(), {
     onPause: () => instance.togglePause(),
     onFullscreen: () => void toggleFullscreenLandscape(),
     onMute: () => instance.toggleMute(),
+    onOnline: () => onlineModal.open(),
   });
 }
 for (const b of [btnTouch, btnTouchPub]) {
@@ -271,3 +293,9 @@ btnWeapons?.addEventListener('click', () => {
 });
 
 instance.start();
+
+// Auto-join room when opening a shared invite link (?room=XXXX)
+const urlRoom = new URLSearchParams(window.location.search).get('room');
+if (urlRoom && /^[A-Za-z0-9]{4,8}$/.test(urlRoom.trim())) {
+  onlineModal.openAndJoin(urlRoom.trim().toUpperCase());
+}

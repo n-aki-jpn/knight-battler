@@ -9,6 +9,7 @@ interface TouchCallbacks {
   onPause: () => void;
   onFullscreen: () => void;
   onMute: () => void;
+  onOnline?: () => void;
 }
 
 export class TouchControls {
@@ -52,6 +53,7 @@ export class TouchControls {
     this.root.setAttribute('aria-label', 'Touch Controls');
     this.root.innerHTML = `
       <div class="touch-top-bar">
+        <button type="button" class="touch-mini-btn" data-meta="online" aria-label="Online Co-Op">🌐</button>
         <button type="button" class="touch-mini-btn" data-meta="mute" aria-label="Sound">🔊</button>
         <button type="button" class="touch-mini-btn" data-meta="full" aria-label="Fullscreen">⛶</button>
         <button type="button" class="touch-mini-btn" data-meta="pause" aria-label="Pause">❚❚</button>
@@ -268,9 +270,15 @@ export class TouchControls {
   }
 
   private bindMetaButtons(): void {
+    const onlineBtn = this.root.querySelector('[data-meta="online"]') as HTMLButtonElement | null;
     const pauseBtn = this.root.querySelector('[data-meta="pause"]') as HTMLButtonElement;
     const fullBtn = this.root.querySelector('[data-meta="full"]') as HTMLButtonElement;
 
+    onlineBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onOnline?.();
+    });
     pauseBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
