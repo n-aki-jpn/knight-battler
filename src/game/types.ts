@@ -11,11 +11,12 @@ export const BOSS_DRAW_HEIGHT = 110;
 // Stage & boss constants
 export const BOSS_GATE_X = 5560;
 
-// Dynamic split-screen thresholds (2x zoom-out before split)
-export const SPLIT_TRIGGER_W = 1280;
-export const SPLIT_TRIGGER_H = 540;
-export const SPLIT_MERGE_W = 1040;
-export const SPLIT_MERGE_H = 430;
+// Dynamic split-screen thresholds (3x zoom-out = 1.5x wider than 2x before split)
+export const MIN_CAMERA_ZOOM = 1 / 3;
+export const SPLIT_TRIGGER_W = 1920;
+export const SPLIT_TRIGGER_H = 810;
+export const SPLIT_MERGE_W = 1560;
+export const SPLIT_MERGE_H = 645;
 
 export type HeroId = 'ray' | 'axel' | 'iris' | 'kai' | 'aegis' | 'luna';
 
@@ -290,6 +291,7 @@ export interface PlayerState {
   warpTargetId: number;
   /** Equipped boss-reward sub-weapon id (null = hero base kit) */
   equippedWeapon: WeaponId | null;
+  attackDamageMult?: number;
   animTime: number;
   pose: 'idle' | 'run' | 'jump' | 'fall' | 'dash' | 'attack' | 'down';
 }
@@ -376,6 +378,7 @@ export interface GameSnapshot {
   pauseCursor?: number;
   pickups?: StagePickup[];
   activeMidBoss?: MidBossHudState | null;
+  unlockedUpgrades?: UpgradeId[];
 }
 
 export type WeaponId =
@@ -387,6 +390,78 @@ export type WeaponId =
   | 'plasma_nova'
   | 'hydro_pulse'
   | 'aero_blade';
+
+export type UpgradeId = 'armor' | 'booster' | 'amplifier' | 'overlink';
+
+export const UPGRADE_IDS: UpgradeId[] = ['armor', 'booster', 'amplifier', 'overlink'];
+
+export interface UpgradeSpec {
+  id: UpgradeId;
+  shortCode: string;
+  name: string;
+  jpName: string;
+  summary: string;
+  color: string;
+  stageId: StageId;
+  stageHint: string;
+}
+
+export const UPGRADE_CATALOG: Record<UpgradeId, UpgradeSpec> = {
+  armor: {
+    id: 'armor',
+    shortCode: 'ARM',
+    name: 'ARMOR CORE',
+    jpName: '防御装甲強化',
+    summary: '最大HP +30% ＆ 被ダメージ -25%',
+    color: '#38e8ff',
+    stageId: 'magma',
+    stageHint: 'SECTOR-01 溶鉱炉の上空に反応あり',
+  },
+  booster: {
+    id: 'booster',
+    shortCode: 'BST',
+    name: 'HYPER BOOSTER',
+    jpName: '機動・空中強化',
+    summary: '移動速度 +18%・全キャラ空中ダッシュ＆ジャンプ+1・ダッシュCD -30%',
+    color: '#ffd838',
+    stageId: 'volt',
+    stageHint: 'SECTOR-03 送電塔の高架上層に反応あり',
+  },
+  amplifier: {
+    id: 'amplifier',
+    shortCode: 'AMP',
+    name: 'PLASMA AMPLIFIER',
+    jpName: '攻撃・チャージ強化',
+    summary: '全攻撃ダメージ +25% ＆ チャージ速度 +35%',
+    color: '#c878ff',
+    stageId: 'gravity',
+    stageHint: 'SECTOR-05 軌道エレベーターの左壁奥に反応あり',
+  },
+  overlink: {
+    id: 'overlink',
+    shortCode: 'LNK',
+    name: 'OVERLINK REACTOR',
+    jpName: '連携・ワープ強化',
+    summary: 'LINK蓄積 +50%・ワープCD半減・初期ストック +1',
+    color: '#20f0b0',
+    stageId: 'phantom',
+    stageHint: 'SECTOR-08 電脳空間の上層隠し区画に反応あり',
+  },
+};
+
+export interface SecretRoomSpec {
+  upgradeId: UpgradeId;
+  roomRect: Rect;
+  capsuleX: number;
+  capsuleY: number;
+  hintX: number;
+  hintY: number;
+  hintDirection: 'up' | 'up-right' | 'left';
+  hintLabel: string;
+  radioHint: string;
+  entryWarpX: number;
+  entryWarpY: number;
+}
 
 export interface WeaponPickupState {
   weaponId: WeaponId;
@@ -522,6 +597,43 @@ export interface LaserGate {
 
 export type StageLayout = 'horizontal' | 'climb_elevator' | 'descent';
 
+export type ZoneArchetype =
+  | 'opening'
+  | 'skyway_express'
+  | 'vertical_spire'
+  | 'chasm_gondola'
+  | 'midboss_colosseum'
+  | 'stepped_canyon'
+  | 'final_approach'
+  | 'vert_shaft'
+  | 'vert_express'
+  | 'vert_atrium'
+  | 'vert_maze'
+  | 'vert_rush';
+
+export interface StageZoneMeta {
+  index: number;
+  code: string;
+  name: string;
+  subtitle: string;
+  archetype: ZoneArchetype;
+  /** World X (horizontal) or Y (vertical) start coordinate */
+  startPos: number;
+  /** World X (horizontal) or Y (vertical) end coordinate */
+  endPos: number;
+  /** Subtle per-zone atmospheric wash color */
+  tintColor: string;
+}
+
+export interface AreaBannerState {
+  code: string;
+  name: string;
+  subtitle: string;
+  accentColor: string;
+  timer: number;
+  maxTimer: number;
+}
+
 export type PickupKind = 'hp_small' | 'hp_large' | 'stock_up';
 
 export interface StagePickup {
@@ -568,6 +680,8 @@ export interface StageLike {
   crumblePlatforms: CrumblePlatform[];
   laserGates: LaserGate[];
   icePlatforms?: boolean;
+  secretRoom: SecretRoomSpec | null;
+  zones: StageZoneMeta[];
 }
 
 export interface RenderContextData {
@@ -617,6 +731,10 @@ export interface RenderContextData {
   bgmEnabled?: boolean;
   voiceEnabled?: boolean;
   sfxEnabled?: boolean;
+  unlockedUpgrades?: UpgradeId[];
+  areaBanner?: AreaBannerState | null;
+  currentZoneIndex?: number;
+  stageProgress?: number;
 }
 
 export interface GameDebugHandle {
@@ -644,6 +762,7 @@ export interface GameDebugHandle {
   toggleBgm?: () => boolean;
   toggleVoice?: () => boolean;
   togglePause?: () => void;
+  warpToSecretRoom?: () => void;
   getState: () => GameSnapshot;
 }
 

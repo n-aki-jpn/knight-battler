@@ -199,70 +199,168 @@ export class EnemySystem {
 
     const f = this.stage.floorY;
     const xShift = ((cfg.layoutSeed % 3) - 1) * 18;
+    const zones = this.stage.zones;
 
-    // Section 1: Introductory patrol (x = 600..940)
-    this.addTrooper(640 + xShift, f, 540, 820, s);
-    this.addDrone(790, f - 135, 650, 920, s);
-    this.addShielder(900 - xShift, f - 146, 810, 990, s);
-
-    // Section 2: Multi-tier engagement (x = 1220..1860)
-    this.addTrooper(1260 + xShift, f, 1140, 1420, s);
-    this.addBomber(1410, f - 165, 1260, 1590, s);
-    this.addSniper(1560, f - 148, 1440, 1690, s);
-    this.addCharger(1730 - xShift, f, 1600, 1860, s);
-
-    // Section 3: High-speed skyway (x = 2080..2740)
-    this.addDrone(2120, f - 140, 2000, 2320, s);
-    this.addShielder(2260 + xShift, f, 2120, 2420, s);
-    this.addSniper(2480, f - 148, 2350, 2610, s);
-    this.addBomber(2620, f - 155, 2480, 2760, s);
-
-    // Section 4: Mid-stage gauntlet + Dark Rival Mid-Boss!
-    if (cfg.midBossHero && cfg.midBossName) {
-      this.addMidBoss(3260, f, 2940, 3580, cfg.midBossHero, cfg.midBossName, s);
-      this.addDrone(3060, f - 158, 2960, 3260, s);
+    if (zones.length === 0) {
+      this.populateOpeningZone(0, f, xShift, s, cfg, true);
     } else {
-      this.addTrooper(3000 + xShift, f, 2880, 3180, s);
-      this.addDrone(3140, f - 155, 2980, 3300, s);
-      this.addCharger(3320, f - 146, 3190, 3450, s);
-      this.addShielder(3480 - xShift, f, 3350, 3620, s);
-      this.addBomber(3600, f - 152, 3460, 3740, s);
+      for (const zone of zones) {
+        const dx = zone.startPos;
+        const zs = s * (1 + zone.index * 0.04);
+        switch (zone.archetype) {
+          case 'opening':
+            this.populateOpeningZone(dx, f, xShift, zs, cfg, zones.length === 1);
+            break;
+          case 'skyway_express':
+            // Fast aerial formations matching high-speed skyway leaps
+            this.addDrone(dx + 800, f - 190, dx + 540, dx + 1120, zs);
+            this.addBomber(dx + 1280, f - 290, dx + 1040, dx + 1500, zs);
+            this.addDrone(dx + 1740, f - 330, dx + 1540, dx + 1980, zs);
+            this.addSniper(dx + 2280, f - 170, dx + 2100, dx + 2500, zs);
+            this.addBomber(dx + 2920, f - 350, dx + 2660, dx + 3180, zs);
+            this.addCharger(dx + 3920, f, dx + 3760, dx + 4260, zs);
+            this.addDrone(dx + 4780, f - 310, dx + 4520, dx + 5060, zs);
+            break;
+          case 'vertical_spire':
+            // Multi-tier snipers & shielders guarding upper/lower split routes
+            this.addTrooper(dx + 500, f - 86, dx + 340, dx + 600, zs);
+            this.addShielder(dx + 1160, f - 258, dx + 1040, dx + 1320, zs);
+            this.addSniper(dx + 2040, f - 430, dx + 1820, dx + 2260, zs);
+            this.addDrone(dx + 2640, f - 500, dx + 2400, dx + 2900, zs);
+            this.addBomber(dx + 3240, f - 510, dx + 3000, dx + 3500, zs);
+            this.addSniper(dx + 3820, f - 420, dx + 3620, dx + 4040, zs);
+            this.addCharger(dx + 2240, f, dx + 2020, dx + 2560, zs);
+            this.addShielder(dx + 3460, f, dx + 3200, dx + 3780, zs);
+            this.addTrooper(dx + 4720, f - 220, dx + 4620, dx + 4900, zs);
+            break;
+          case 'chasm_gondola':
+            // Light airborne squads so crossing gondolas feels tense yet fair
+            this.addTrooper(dx + 460, f, dx + 260, dx + 640, zs);
+            this.addDrone(dx + 1080, f - 180, dx + 820, dx + 1440, zs);
+            this.addShielder(dx + 1860, f - 50, dx + 1660, dx + 2100, zs);
+            this.addBomber(dx + 2620, f - 210, dx + 2300, dx + 2960, zs);
+            this.addSniper(dx + 3420, f - 130, dx + 3260, dx + 3540, zs);
+            this.addDrone(dx + 4160, f - 210, dx + 3860, dx + 4480, zs);
+            this.addCharger(dx + 5060, f, dx + 4760, dx + 5420, zs);
+            break;
+          case 'midboss_colosseum':
+            // Dramatic approach + Dark Rival Mid-Boss inside the grand colosseum!
+            this.addTrooper(dx + 520, f, dx + 340, dx + 740, zs);
+            this.addBomber(dx + 1120, f - 220, dx + 860, dx + 1380, zs);
+            this.addSniper(dx + 1880, f - 170, dx + 1740, dx + 2120, zs);
+            if (cfg.midBossHero && cfg.midBossName) {
+              this.addMidBoss(dx + 3200, f, dx + 2560, dx + 3840, cfg.midBossHero, cfg.midBossName, s);
+            } else {
+              this.addShielder(dx + 3050, f, dx + 2680, dx + 3400, zs);
+              this.addCharger(dx + 3380, f, dx + 3020, dx + 3720, zs);
+            }
+            this.addDrone(dx + 4520, f - 190, dx + 4220, dx + 4860, zs);
+            this.addCharger(dx + 5040, f, dx + 4760, dx + 5360, zs);
+            break;
+          case 'stepped_canyon':
+            // Grounded squads occupying stepped canyon plateaus
+            this.addTrooper(dx + 520, f, dx + 260, dx + 760, zs);
+            this.addShielder(dx + 1240, f - 72, dx + 920, dx + 1600, zs);
+            this.addCharger(dx + 2160, f - 144, dx + 1820, dx + 2540, zs);
+            this.addSniper(dx + 3120, f - 216, dx + 2780, dx + 3500, zs);
+            this.addBomber(dx + 3940, f - 310, dx + 3680, dx + 4260, zs);
+            this.addShielder(dx + 4680, f - 72, dx + 4460, dx + 4980, zs);
+            this.addDrone(dx + 5240, f - 140, dx + 5040, dx + 5480, zs);
+            break;
+          case 'final_approach':
+          default:
+            // Elite vanguard leading to the Boss Gate
+            this.addCharger(dx + 560, f, dx + 280, dx + 920, zs);
+            this.addBomber(dx + 1020, f - 240, dx + 760, dx + 1280, zs);
+            this.addShielder(dx + 2240, f - 70, dx + 1880, dx + 2760, zs);
+            this.addSniper(dx + 2660, f - 260, dx + 2520, dx + 2860, zs);
+            this.addCharger(dx + 3780, f - 130, dx + 3460, dx + 4160, zs);
+            this.addDrone(dx + 4640, f - 180, dx + 4380, dx + 4980, zs);
+            this.addTrooper(dx + 5160, f, dx + 4860, dx + 5420, zs);
+            break;
+        }
+      }
     }
 
-    // Section 5: Upper citadel / reactor run (x = 3920..4620)
-    this.addCharger(3960 + xShift, f, 3840, 4120, s);
-    this.addBomber(4140, f - 160, 3980, 4300, s);
-    this.addSniper(4320, f - 146, 4190, 4460, s);
-    this.addShielder(4520 - xShift, f, 4380, 4660, s);
-
-    // Section 6: Pre-boss vanguard (x = 4860..5400)
-    this.addDrone(4900, f - 142, 4760, 5080, s);
-    this.addTrooper(5080 + xShift, f, 4950, 5240, s);
-    this.addCharger(5290, f, 5160, 5420, s);
-    this.addBomber(5380, f - 148, 5220, 5480, s);
-
-    // Stage Boss inside boss arena (x = 6160 = bossArenaStartX + 560)
+    // Stage Boss inside final boss arena
     this.boss = this.createBoss(this.stage.bossArenaStartX + 560, this.stage.bossFloorY, cfg);
     this.enemies.push(this.boss);
   }
 
-  private populateClimbElevator(cfg: StageConfig, s: number): void {
-    // Ascending tower enemies aligned on tiers y=2480..720
-    this.addTrooper(860, 2480, 680, 1180, s);
-    this.addDrone(540, 2320, 300, 900, s);
-    this.addShielder(520, 2260, 220, 860, s);
-    this.addBomber(1040, 2100, 740, 1340, s);
-    this.addSniper(980, 2040, 680, 1360, s);
-    this.addCharger(500, 1820, 180, 840, s);
-    if (cfg.midBossHero && cfg.midBossName) {
-      this.addMidBoss(820, 1600, 320, 1280, cfg.midBossHero, cfg.midBossName, s);
+  private populateOpeningZone(
+    dx: number,
+    f: number,
+    xShift: number,
+    zs: number,
+    cfg: StageConfig,
+    isSingleZoneIntro: boolean,
+  ): void {
+    this.addTrooper(dx + 640 + xShift, f, dx + 540, dx + 820, zs);
+    this.addDrone(dx + 790, f - 135, dx + 650, dx + 920, zs);
+    this.addShielder(dx + 900 - xShift, f - 146, dx + 810, dx + 990, zs);
+
+    this.addTrooper(dx + 1260 + xShift, f, dx + 1140, dx + 1420, zs);
+    this.addBomber(dx + 1410, f - 165, dx + 1260, dx + 1590, zs);
+    this.addSniper(dx + 1560, f - 148, dx + 1440, dx + 1690, zs);
+    this.addCharger(dx + 1730 - xShift, f, dx + 1600, dx + 1860, zs);
+
+    this.addDrone(dx + 2120, f - 140, dx + 2000, dx + 2320, zs);
+    this.addShielder(dx + 2260 + xShift, f, dx + 2120, dx + 2420, zs);
+    this.addSniper(dx + 2480, f - 148, dx + 2350, dx + 2610, zs);
+    this.addBomber(dx + 2620, f - 155, dx + 2480, dx + 2760, zs);
+
+    if (isSingleZoneIntro && cfg.midBossHero && cfg.midBossName) {
+      this.addMidBoss(dx + 3260, f, dx + 2940, dx + 3580, cfg.midBossHero, cfg.midBossName, zs);
+    } else {
+      this.addTrooper(dx + 3000 + xShift, f, dx + 2880, dx + 3180, zs);
+      this.addDrone(dx + 3140, f - 155, dx + 2980, dx + 3300, zs);
+      this.addCharger(dx + 3320, f - 146, dx + 3190, dx + 3450, zs);
     }
-    this.addShielder(980, 1380, 680, 1380, s);
-    this.addBomber(520, 1220, 220, 880, s);
-    this.addSniper(460, 1160, 180, 840, s);
-    this.addCharger(980, 940, 680, 1360, s);
-    this.addDrone(760, 780, 320, 1120, s);
-    this.addTrooper(480, 720, 180, 840, s);
+
+    this.addCharger(dx + 3960 + xShift, f, dx + 3840, dx + 4120, zs);
+    this.addBomber(dx + 4140, f - 160, dx + 3980, dx + 4300, zs);
+    this.addSniper(dx + 4320, f - 146, dx + 4190, dx + 4460, zs);
+    this.addShielder(dx + 4520 - xShift, f, dx + 4380, dx + 4660, zs);
+
+    this.addDrone(dx + 4900, f - 142, dx + 4760, dx + 5080, zs);
+    this.addTrooper(dx + 5080 + xShift, f, dx + 4950, dx + 5240, zs);
+    this.addCharger(dx + 5290, f, dx + 5160, dx + 5420, zs);
+    this.addBomber(dx + 5380, f - 148, dx + 5220, dx + 5480, zs);
+  }
+
+  private populateClimbElevator(cfg: StageConfig, s: number): void {
+    // Ascending tower enemies aligned along all tiers y=14480..720
+    const step = 225;
+    let idx = 0;
+    let midPlaced = false;
+    for (let y = 14480; y >= 720; y -= step) {
+      const zs = s * (1 + Math.max(0, 14480 - y) / 48000);
+      const isMidDeck = Math.abs(y - 7730) <= step * 0.55;
+      const isSecretDeck = Math.abs(y - 8040) <= step * 0.55;
+      const isExpress = y < 11800 && y >= 9000;
+      if (isMidDeck && !midPlaced && cfg.midBossHero && cfg.midBossName) {
+        this.addMidBoss(820, y, 300, 1300, cfg.midBossHero, cfg.midBossName, s);
+        midPlaced = true;
+      } else if (isExpress) {
+        // Keep express lift tube fast with occasional airborne targets
+        if (idx % 2 === 0) {
+          this.addDrone(800, y - 80, 320, 1280, zs);
+        }
+      } else if (!isSecretDeck) {
+        const isRight = idx % 2 === 0;
+        const minX = isRight ? 680 : 180;
+        const maxX = isRight ? 1360 : 860;
+        const cx = (minX + maxX) / 2;
+        const pick = idx % 6;
+        if (pick === 0) this.addTrooper(cx, y, minX, maxX, zs);
+        else if (pick === 1) this.addDrone(cx, y - 95, minX - 120, maxX + 120, zs);
+        else if (pick === 2) this.addShielder(cx, y, minX, maxX, zs);
+        else if (pick === 3) this.addBomber(cx, y - 105, minX - 120, maxX + 120, zs);
+        else if (pick === 4) this.addSniper(cx, y, minX, maxX, zs);
+        else this.addCharger(cx, y, minX, maxX, zs);
+      }
+      idx++;
+    }
 
     // Summit Boss Arena (y = 500)
     this.boss = this.createBoss(1180, this.stage.bossFloorY, cfg);
@@ -270,22 +368,39 @@ export class EnemySystem {
   }
 
   private populateDescent(cfg: StageConfig, s: number): void {
-    // Descending shaft enemies aligned on layers y=280..2120
+    // Descending shaft enemies aligned along all layers y=280..14120
     this.addTrooper(720, 280, 480, 1020, s);
-    this.addDrone(1060, 440, 760, 1420, s);
-    this.addShielder(1120, 540, 820, 1480, s);
-    this.addSniper(560, 800, 160, 820, s);
-    this.addBomber(980, 960, 620, 1320, s);
-    this.addCharger(1140, 1060, 800, 1480, s);
-    this.addTrooper(620, 1320, 240, 840, s);
-    if (cfg.midBossHero && cfg.midBossName) {
-      this.addMidBoss(780, 1580, 260, 1180, cfg.midBossHero, cfg.midBossName, s);
+    const step = 255;
+    let idx = 0;
+    let midPlaced = false;
+    for (let y = 540; y <= 14120; y += step) {
+      const zs = s * (1 + y / 48000);
+      const isMidCavern = Math.abs(y - 7425) <= step * 0.55;
+      const isExpress = y >= 3000 && y < 5800;
+      if (isMidCavern && !midPlaced && cfg.midBossHero && cfg.midBossName) {
+        this.addMidBoss(780, y, 240, 1200, cfg.midBossHero, cfg.midBossName, s);
+        midPlaced = true;
+      } else if (isExpress) {
+        if (idx % 2 === 0) {
+          this.addBomber(800, y - 40, 320, 1280, zs);
+        }
+      } else {
+        const isLeftHeavy = idx % 2 === 1;
+        const minX = isLeftHeavy ? 140 : 820;
+        const maxX = isLeftHeavy ? 820 : 1480;
+        const cx = (minX + maxX) / 2;
+        const pick = idx % 6;
+        if (pick === 0) this.addShielder(cx, y, minX, maxX, zs);
+        else if (pick === 1) this.addDrone(cx, y - 90, 200, 1400, zs);
+        else if (pick === 2) this.addSniper(cx, y, minX, maxX, zs);
+        else if (pick === 3) this.addBomber(cx, y - 105, 220, 1380, zs);
+        else if (pick === 4) this.addCharger(cx, y, minX, maxX, zs);
+        else this.addTrooper(cx, y, minX, maxX, zs);
+      }
+      idx++;
     }
-    this.addShielder(1140, 1860, 840, 1480, s);
-    this.addBomber(640, 2000, 300, 1040, s);
-    this.addSniper(540, 2120, 180, 820, s);
 
-    // Abyssal Boss Trench (y = 2700)
+    // Abyssal Boss Trench (y = 14700)
     this.boss = this.createBoss(1180, this.stage.bossFloorY, cfg);
     this.enemies.push(this.boss);
   }

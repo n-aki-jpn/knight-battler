@@ -228,6 +228,7 @@ export class CombatSystem {
   public hitSparks: HitSpark[] = [];
   public damagePopups: DamagePopup[] = [];
   public linkGauge = 0;
+  public linkGainMult = 1.0;
   public linkBurst: LinkBurstState | null = null;
   public hitstopTimer = 0;
 
@@ -265,7 +266,8 @@ export class CombatSystem {
   }
 
   public addLinkGauge(amount: number): void {
-    this.linkGauge = Math.max(0, Math.min(MAX_LINK_GAUGE, this.linkGauge + amount));
+    const scaled = amount > 0 ? amount * this.linkGainMult : amount;
+    this.linkGauge = Math.max(0, Math.min(MAX_LINK_GAUGE, this.linkGauge + scaled));
   }
 
   public fillLinkGauge(): void {
@@ -754,7 +756,7 @@ export class CombatSystem {
     enemies: CombatEnemyTarget[] = [],
   ): CombatSfxEvent {
     const isWarpStrike = player.warpStrikeTimer > 0;
-    const dmgMult = isWarpStrike ? WARP_STRIKE_DMG_MULT : 1;
+    const dmgMult = (isWarpStrike ? WARP_STRIKE_DMG_MULT : 1) * (player.attackDamageMult ?? 1.0);
     const facing = player.facing;
     const centerY = player.y - player.height * 0.56;
     const muzzleX = player.x + facing * 22;

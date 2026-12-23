@@ -1,4 +1,4 @@
-import { BossArchetype, HeroId, StageId, StageLayout, StagePhysics, StageTheme, WeaponId } from './types';
+import { BossArchetype, HeroId, StageId, StageLayout, StagePhysics, StageTheme, UpgradeId, WeaponId } from './types';
 
 export interface StageConfig {
   id: StageId;
@@ -16,6 +16,7 @@ export interface StageConfig {
   midBossName: string | null;
   rewardWeapon: WeaponId | null;
   weaknessWeapon: WeaponId | null;
+  secretUpgradeId: UpgradeId | null;
   layoutSeed: number;
   enemyHpScale: number;
   gimmickSummary: string;
@@ -64,6 +65,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: null,
     rewardWeapon: null,
     weaknessWeapon: null,
+    secretUpgradeId: null,
     layoutSeed: 0,
     enemyHpScale: 0.85,
     gimmickSummary: 'チュートリアル高速道',
@@ -101,6 +103,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK RAY',
     rewardWeapon: 'titan_arsenal',
     weaknessWeapon: 'hydro_pulse',
+    secretUpgradeId: 'armor',
     layoutSeed: 1,
     enemyHpScale: 1.0,
     gimmickSummary: '噴き上がる溶岩柱＆鉄骨足場',
@@ -138,6 +141,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK AEGIS',
     rewardWeapon: 'cryo_lance',
     weaknessWeapon: 'venom_burst',
+    secretUpgradeId: null,
     layoutSeed: 2,
     enemyHpScale: 1.0,
     gimmickSummary: '氷結スリップ床（低摩擦）',
@@ -175,6 +179,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK KAI',
     rewardWeapon: 'volt_chain',
     weaknessWeapon: 'grav_vortex',
+    secretUpgradeId: 'booster',
     layoutSeed: 3,
     enemyHpScale: 1.05,
     gimmickSummary: '落雷ポール＆加速パッド',
@@ -212,6 +217,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK IRIS',
     rewardWeapon: 'venom_burst',
     weaknessWeapon: 'titan_arsenal',
+    secretUpgradeId: null,
     layoutSeed: 4,
     enemyHpScale: 1.05,
     gimmickSummary: '酸性間欠泉＆高架ダクト',
@@ -249,6 +255,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK LUNA',
     rewardWeapon: 'grav_vortex',
     weaknessWeapon: 'aero_blade',
+    secretUpgradeId: 'amplifier',
     layoutSeed: 5,
     enemyHpScale: 1.1,
     gimmickSummary: '上昇エレベーター＆低重力タワー',
@@ -286,6 +293,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK RAY',
     rewardWeapon: 'plasma_nova',
     weaknessWeapon: 'cryo_lance',
+    secretUpgradeId: null,
     layoutSeed: 6,
     enemyHpScale: 1.1,
     gimmickSummary: '上昇熱気流＆ソーラー照射',
@@ -323,6 +331,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK AEGIS',
     rewardWeapon: 'hydro_pulse',
     weaknessWeapon: 'volt_chain',
+    secretUpgradeId: null,
     layoutSeed: 7,
     enemyHpScale: 1.12,
     gimmickSummary: '深海縦降下シャフト＆逆流ギミック',
@@ -360,6 +369,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'DARK KAI',
     rewardWeapon: 'aero_blade',
     weaknessWeapon: 'plasma_nova',
+    secretUpgradeId: 'overlink',
     layoutSeed: 8,
     enemyHpScale: 1.15,
     gimmickSummary: '明滅ホログラム床＆加速パッド',
@@ -397,6 +407,7 @@ export const STAGE_CATALOG: Record<StageId, StageConfig> = {
     midBossName: 'OMEGA SHADOW KAI',
     rewardWeapon: null,
     weaknessWeapon: null,
+    secretUpgradeId: null,
     layoutSeed: 9,
     enemyHpScale: 1.3,
     gimmickSummary: '移動足場＋加速＋紅蓮パルス',

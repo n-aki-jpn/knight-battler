@@ -11,11 +11,14 @@ import {
   PhasePlatform,
   Pit,
   Platform,
+  SecretRoomSpec,
   StageId,
   StageLayout,
   StageLike,
   StagePhysics,
+  StageZoneMeta,
   UpdraftZone,
+  ZoneArchetype,
 } from './types';
 
 const DEFAULT_PHYSICS: StagePhysics = {
@@ -53,6 +56,8 @@ export class Stage implements StageLike {
   public readonly crumblePlatforms: CrumblePlatform[] = [];
   public readonly laserGates: LaserGate[] = [];
   public icePlatforms = false;
+  public secretRoom: SecretRoomSpec | null = null;
+  public readonly zones: StageZoneMeta[] = [];
 
   constructor() {
     this.buildForStage(getStageConfig('intro'));
@@ -88,37 +93,69 @@ export class Stage implements StageLike {
     this.bouncePads.length = 0;
     this.crumblePlatforms.length = 0;
     this.laserGates.length = 0;
+    this.secretRoom = null;
+    this.zones.length = 0;
+
+    // Taller canvas for multi-story expanded horizontal stages so vertical towers & skyways breathe
+    const isExpandedHoriz = config.layout === 'horizontal' && config.id !== 'intro';
+    if (isExpandedHoriz) {
+      this.height = 880;
+      this.floorY = 780;
+      this.spawnY = 780;
+      this.bossFloorY = 780;
+      this.bossArenaMaxY = 880;
+    }
 
     switch (config.id) {
       case 'intro':
         this.buildIntro();
+        this.zones.push({
+          index: 0,
+          code: 'AREA 1/1',
+          name: 'HIGHWAY',
+          subtitle: 'NEO ARCADIA',
+          archetype: 'opening',
+          startPos: 0,
+          endPos: 5600,
+          tintColor: 'rgba(0, 0, 0, 0)',
+        });
         break;
       case 'magma':
         this.buildMagma();
+        this.buildVariedHorizontalActs('magma', 6, config.layoutSeed);
+        this.configureMagmaSecretRoom();
         break;
       case 'cryo':
         this.buildCryo();
+        this.buildVariedHorizontalActs('cryo', 6, config.layoutSeed);
         break;
       case 'volt':
         this.buildVolt();
+        this.buildVariedHorizontalActs('volt', 6, config.layoutSeed);
+        this.configureVoltSecretRoom();
         break;
       case 'venom':
         this.buildVenom();
+        this.buildVariedHorizontalActs('venom', 6, config.layoutSeed);
         break;
       case 'gravity':
         this.buildGravity();
         break;
       case 'solar':
         this.buildSolar();
+        this.buildVariedHorizontalActs('solar', 6, config.layoutSeed);
         break;
       case 'hydro':
         this.buildHydro();
         break;
       case 'phantom':
         this.buildPhantom();
+        this.buildVariedHorizontalActs('phantom', 6, config.layoutSeed);
+        this.configurePhantomSecretRoom();
         break;
       case 'final':
         this.buildFinal();
+        this.buildVariedHorizontalActs('final', 7, config.layoutSeed);
         break;
     }
 
@@ -235,15 +272,531 @@ export class Stage implements StageLike {
   }
 
   private addBossArena(): void {
+    const startX = this.bossArenaStartX;
     const f = this.floorY;
     const h = this.height - f;
     this.platforms.push(
-      { x: 5600, y: f, w: 800, h, kind: 'arena' },
+      { x: startX, y: f, w: 800, h, kind: 'arena' },
       // Strict reachability: ground->76px, 76->146px (step 70px <= 75px)
-      { x: 5710, y: f - 76, w: 155, h: 16, kind: 'elevated', oneWay: true },
-      { x: 5925, y: f - 146, w: 150, h: 16, kind: 'bridge', oneWay: true },
-      { x: 6135, y: f - 76, w: 155, h: 16, kind: 'elevated', oneWay: true },
+      { x: startX + 110, y: f - 76, w: 155, h: 16, kind: 'elevated', oneWay: true },
+      { x: startX + 325, y: f - 146, w: 150, h: 16, kind: 'bridge', oneWay: true },
+      { x: startX + 535, y: f - 76, w: 155, h: 16, kind: 'elevated', oneWay: true },
     );
+  }
+
+  public getZoneAt(x: number, y: number): StageZoneMeta | null {
+    if (this.zones.length === 0) return null;
+    if (this.layout === 'climb_elevator') {
+      for (const z of this.zones) {
+        if (y <= z.startPos && y >= z.endPos) return z;
+      }
+      return y > this.zones[0].startPos ? this.zones[0] : this.zones[this.zones.length - 1];
+    }
+    if (this.layout === 'descent') {
+      for (const z of this.zones) {
+        if (y >= z.startPos && y <= z.endPos) return z;
+      }
+      return y < this.zones[0].startPos ? this.zones[0] : this.zones[this.zones.length - 1];
+    }
+    for (const z of this.zones) {
+      if (x >= z.startPos && x < z.endPos) return z;
+    }
+    return x < this.zones[0].startPos ? this.zones[0] : this.zones[this.zones.length - 1];
+  }
+
+  private getStageHazardKind(stageId: StageId): HazardPulse['kind'] {
+    switch (stageId) {
+      case 'volt': return 'lightning';
+      case 'venom': return 'acid';
+      case 'solar': return 'solar';
+      default: return 'lava';
+    }
+  }
+
+  private getStageUpdraftKind(stageId: StageId): UpdraftZone['kind'] {
+    switch (stageId) {
+      case 'hydro': return 'current';
+      case 'gravity':
+      case 'phantom': return 'gravity';
+      default: return 'thermal';
+    }
+  }
+
+  private getActSequence(stageId: StageId, zoneCount: number): ZoneArchetype[] {
+    const seq: ZoneArchetype[] = ['opening'];
+    const sequences: Record<StageId, ZoneArchetype[]> = {
+      intro: [],
+      magma: ['stepped_canyon', 'vertical_spire', 'midboss_colosseum', 'skyway_express', 'final_approach'],
+      cryo: ['skyway_express', 'chasm_gondola', 'midboss_colosseum', 'vertical_spire', 'final_approach'],
+      volt: ['skyway_express', 'vertical_spire', 'midboss_colosseum', 'chasm_gondola', 'final_approach'],
+      venom: ['chasm_gondola', 'stepped_canyon', 'midboss_colosseum', 'vertical_spire', 'final_approach'],
+      gravity: [],
+      solar: ['skyway_express', 'stepped_canyon', 'midboss_colosseum', 'chasm_gondola', 'final_approach'],
+      hydro: [],
+      phantom: ['chasm_gondola', 'skyway_express', 'midboss_colosseum', 'stepped_canyon', 'final_approach'],
+      final: ['skyway_express', 'vertical_spire', 'midboss_colosseum', 'chasm_gondola', 'stepped_canyon', 'final_approach'],
+    };
+    const rest = sequences[stageId] ?? [];
+    for (let i = 0; i < zoneCount - 1; i++) {
+      seq.push(rest[i] ?? (i === zoneCount - 2 ? 'final_approach' : 'stepped_canyon'));
+    }
+    return seq;
+  }
+
+  private getZoneDisplayInfo(archetype: ZoneArchetype): { name: string; subtitle: string; tintColor: string } {
+    switch (archetype) {
+      case 'opening': return { name: 'ENTRY SECTOR', subtitle: '突入ルート', tintColor: 'rgba(0, 0, 0, 0)' };
+      case 'skyway_express': return { name: 'SKYWAY EXPRESS', subtitle: '超高速ブースト回廊', tintColor: 'rgba(0, 180, 255, 0.08)' };
+      case 'vertical_spire': return { name: 'VERTICAL SPIRE', subtitle: '多層タワー／上下分岐ルート', tintColor: 'rgba(180, 90, 255, 0.09)' };
+      case 'chasm_gondola': return { name: 'CHASM CROSSING', subtitle: '大渓谷ゴンドラ＆明滅床', tintColor: 'rgba(20, 220, 180, 0.08)' };
+      case 'midboss_colosseum': return { name: 'ARENA COLOSSEUM', subtitle: 'ライバル強襲闘技場', tintColor: 'rgba(255, 45, 95, 0.10)' };
+      case 'stepped_canyon': return { name: 'STEPPED CANYON', subtitle: '段差峡谷・高台ルート', tintColor: 'rgba(255, 165, 40, 0.08)' };
+      case 'final_approach': return { name: 'CITADEL APPROACH', subtitle: '最終防衛ライン突破', tintColor: 'rgba(255, 70, 50, 0.11)' };
+      case 'vert_shaft': return { name: 'ENTRY SHAFT', subtitle: '導入シャフト', tintColor: 'rgba(0, 0, 0, 0)' };
+      case 'vert_express': return { name: 'EXPRESS TUBE', subtitle: '超加速リフト帯', tintColor: 'rgba(0, 200, 255, 0.09)' };
+      case 'vert_atrium': return { name: 'CENTRAL ATRIUM', subtitle: '中央アトリウム（中ボス）', tintColor: 'rgba(255, 45, 95, 0.10)' };
+      case 'vert_maze': return { name: 'REACTOR MAZE', subtitle: '移動船＆崩落ギミック層', tintColor: 'rgba(180, 90, 255, 0.09)' };
+      case 'vert_rush': return { name: 'FINAL RUSH', subtitle: '決戦エリア直前', tintColor: 'rgba(255, 120, 40, 0.10)' };
+    }
+  }
+
+  /**
+   * Build distinct handcrafted horizontal Acts for z = 1..zoneCount-1 so every 5x–6.25x stage
+   * alternates between fast boost skyways, tall vertical spires, gondola chasms, stepped canyons,
+   * a grand Mid-Boss Colosseum, and an escalating final approach.
+   */
+  private buildVariedHorizontalActs(stageId: StageId, zoneCount: number, seed: number): void {
+    const ZONE_W = 5600;
+    const seq = this.getActSequence(stageId, zoneCount);
+
+    const z0Info = this.getZoneDisplayInfo('opening');
+    this.zones.push({
+      index: 0,
+      code: `AREA 1/${zoneCount}`,
+      name: z0Info.name,
+      subtitle: z0Info.subtitle,
+      archetype: 'opening',
+      startPos: 0,
+      endPos: ZONE_W,
+      tintColor: z0Info.tintColor,
+    });
+
+    for (let z = 1; z < zoneCount; z++) {
+      const dx = z * ZONE_W;
+      const arch = seq[z];
+      const info = this.getZoneDisplayInfo(arch);
+      this.zones.push({
+        index: z,
+        code: `AREA ${z + 1}/${zoneCount}`,
+        name: info.name,
+        subtitle: info.subtitle,
+        archetype: arch,
+        startPos: dx,
+        endPos: dx + ZONE_W,
+        tintColor: info.tintColor,
+      });
+
+      switch (arch) {
+        case 'skyway_express':
+          this.buildZoneSkywayExpress(dx, z, stageId);
+          break;
+        case 'vertical_spire':
+          this.buildZoneVerticalSpire(dx, z, stageId);
+          break;
+        case 'chasm_gondola':
+          this.buildZoneChasmGondola(dx, z, stageId);
+          break;
+        case 'midboss_colosseum':
+          this.buildZoneMidbossColosseum(dx, z, stageId);
+          break;
+        case 'stepped_canyon':
+          this.buildZoneSteppedCanyon(dx, z, stageId, seed);
+          break;
+        case 'final_approach':
+        default:
+          this.buildZoneFinalApproach(dx, z, stageId);
+          break;
+      }
+    }
+
+    this.bossArenaStartX = zoneCount * ZONE_W;
+    this.bossGateX = this.bossArenaStartX - 40;
+    this.width = this.bossArenaStartX + 800;
+  }
+
+  /** High-speed boost pad & catapult aerial highway */
+  private buildZoneSkywayExpress(dx: number, z: number, stageId: StageId): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const uKind = this.getStageUpdraftKind(stageId);
+
+    // Solid launch deck -> skyway gap -> mid deck -> skyway gap -> exit deck
+    this.platforms.push(
+      { x: dx, y: f, w: 1500, h, kind: 'ground' },
+      { x: dx + 1950, y: f, w: 1300, h, kind: 'ground' },
+      { x: dx + 3700, y: f, w: 1900, h, kind: 'ground' },
+    );
+    this.pits.push(
+      { x: dx + 1500, w: 450, respawnX: dx + 1420, respawnY: f },
+      { x: dx + 3250, w: 450, respawnX: dx + 3170, respawnY: f },
+    );
+
+    // Fast upper skyway decks (rewarding chained boosts & bounce launches)
+    this.platforms.push(
+      { x: dx + 520, y: f - 120, w: 360, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 1020, y: f - 210, w: 460, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 1600, y: f - 250, w: 300, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2100, y: f - 170, w: 420, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2660, y: f - 280, w: 500, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3340, y: f - 230, w: 300, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3920, y: f - 140, w: 480, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 4560, y: f - 230, w: 440, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 5120, y: f - 110, w: 340, h: 16, kind: 'elevated', oneWay: true },
+    );
+
+    // Safety updrafts inside both wide gaps so nobody ever falls unfairly
+    this.updrafts.push(
+      { x: dx + 1520, y: f - 300, w: 410, h: 320, liftAccel: 580, kind: uKind },
+      { x: dx + 3270, y: f - 300, w: 410, h: 320, liftAccel: 580, kind: uKind },
+    );
+
+    // High-speed boost pads + conveyors + catapult bounce pads
+    this.boostPads.push(
+      { x: dx + 220, y: f, w: 120, dir: 1, launchVx: 680, launchVy: -220 },
+      { x: dx + 1180, y: f - 210, w: 120, dir: 1, launchVx: 720, launchVy: -180 },
+      { x: dx + 2060, y: f, w: 120, dir: 1, launchVx: 680, launchVy: -240 },
+      { x: dx + 2860, y: f - 280, w: 120, dir: 1, launchVx: 740, launchVy: -160 },
+      { x: dx + 4080, y: f - 140, w: 120, dir: 1, launchVx: 700, launchVy: -200 },
+      { x: dx + 4740, y: f - 230, w: 120, dir: 1, launchVx: 720, launchVy: -130 },
+    );
+    this.addConveyor(dx + 640, f, 580, 220);
+    this.addConveyor(dx + 3780, f, 620, 235);
+    this.addBouncePad(dx + 1410, f, 60, -880);
+    this.addBouncePad(dx + 3140, f, 60, -890);
+    this.addBouncePad(dx + 4440, f, 60, -840);
+    this.addLaserGate(`sky-l1-z${z}`, dx + 2420, f - 240, 18, 240, 3.4, 0.4, 0.9, 0.85, 13);
+    this.addLaserGate(`sky-l2-z${z}`, dx + 4980, f - 260, 18, 260, 3.2, 1.1, 0.9, 0.85, 14);
+  }
+
+  /** Tall 5-story vertical spire with Upper Sky Catwalk vs Lower Trench split routes */
+  private buildZoneVerticalSpire(dx: number, z: number, stageId: StageId): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const hzKind = this.getStageHazardKind(stageId);
+    const uKind = this.getStageUpdraftKind(stageId);
+
+    this.platforms.push({ x: dx, y: f, w: 5600, h, kind: 'ground' });
+
+    // Ascend 5 tiers on the left (dx + 300..1500)
+    this.platforms.push(
+      { x: dx + 320, y: f - 86, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 680, y: f - 172, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 1040, y: f - 258, w: 300, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 1420, y: f - 344, w: 300, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 1780, y: f - 430, w: 520, h: 20, kind: 'bridge', oneWay: true },
+      // Upper fast sky catwalk (dx + 2300..4100)
+      { x: dx + 2420, y: f - 430, w: 460, h: 18, kind: 'bridge', oneWay: true },
+      { x: dx + 3020, y: f - 450, w: 440, h: 18, kind: 'bridge', oneWay: true },
+      { x: dx + 3600, y: f - 420, w: 480, h: 18, kind: 'bridge', oneWay: true },
+      // Mid-level alternate catwalk (dx + 1900..4200)
+      { x: dx + 1980, y: f - 210, w: 420, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 2560, y: f - 230, w: 440, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 3180, y: f - 200, w: 440, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 3780, y: f - 220, w: 420, h: 16, kind: 'elevated', oneWay: true },
+      // Descending exit terraces (dx + 4220..5260)
+      { x: dx + 4260, y: f - 330, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 4620, y: f - 220, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 4980, y: f - 110, w: 280, h: 16, kind: 'elevated', oneWay: true },
+    );
+
+    // Elevators & updraft shaft for fast vertical traversal
+    this.addMoving(`spire-e1-z${z}`, dx + 1220, f - 260, 190, 0, 200, 1.05, 0.0);
+    this.addMoving(`spire-e2-z${z}`, dx + 2880, f - 310, 180, 0, 150, 1.1, 1.4);
+    this.updrafts.push({ x: dx + 1500, y: f - 460, w: 210, h: 460, liftAccel: 520, kind: uKind });
+    this.addBouncePad(dx + 220, f, 58, -860);
+    this.addBouncePad(dx + 1680, f, 58, -940);
+    this.addBouncePad(dx + 3440, f - 200, 58, -760);
+
+    // Lower trench is tougher (conveyors + hazards + laser gates) to reward the upper catwalk
+    this.addConveyor(dx + 2100, f, 700, -180);
+    this.addConveyor(dx + 3200, f, 700, 180);
+    this.addHazard(`spire-h1-z${z}`, dx + 2350, f - 180, 52, 180, hzKind, 3.6, 0.0, 0.9, 0.9, 14);
+    this.addHazard(`spire-h2-z${z}`, dx + 3050, f - 180, 52, 180, hzKind, 3.4, 1.1, 0.9, 0.9, 14);
+    this.addHazard(`spire-h3-z${z}`, dx + 3750, f - 180, 52, 180, hzKind, 3.6, 2.0, 0.9, 0.9, 14);
+    this.addLaserGate(`spire-l1-z${z}`, dx + 2860, f - 430, 18, 220, 3.6, 0.5, 0.95, 0.9, 13);
+    this.addLaserGate(`spire-l2-z${z}`, dx + 4520, f - 210, 18, 210, 3.6, 1.4, 0.95, 0.9, 13);
+  }
+
+  /** Wide chasm crossing using moving gondolas, blinking phase holo-decks & crumble islands */
+  private buildZoneChasmGondola(dx: number, z: number, stageId: StageId): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const uKind = this.getStageUpdraftKind(stageId);
+
+    this.platforms.push(
+      { x: dx, y: f, w: 680, h, kind: 'ground' },
+      { x: dx + 1620, y: f - 50, w: 540, h: h + 50, kind: 'ground' },
+      { x: dx + 3120, y: f - 20, w: 580, h: h + 20, kind: 'ground' },
+      { x: dx + 4680, y: f, w: 920, h, kind: 'ground' },
+    );
+    this.pits.push(
+      { x: dx + 680, w: 940, respawnX: dx + 600, respawnY: f },
+      { x: dx + 2160, w: 960, respawnX: dx + 2080, respawnY: f - 50 },
+      { x: dx + 3700, w: 980, respawnX: dx + 3620, respawnY: f - 20 },
+    );
+
+    // Chasm 1: Moving gondolas + high phase shortcut
+    this.addMoving(`ch-m1-z${z}`, dx + 820, f - 30, 190, 90, 0, 1.25, 0.0);
+    this.addMoving(`ch-m2-z${z}`, dx + 1240, f - 75, 190, 90, 50, 1.15, 1.8);
+    this.addPhase(`ch-p1-z${z}`, dx + 930, f - 150, 210, 3.6, 0.0);
+    this.addPhase(`ch-p2-z${z}`, dx + 1260, f - 210, 210, 3.6, 1.2);
+
+    // Chasm 2: Crumble catwalk chain + lower moving rescue raft
+    this.addCrumble(`ch-c1-z${z}`, dx + 2240, f - 80, 190);
+    this.addCrumble(`ch-c2-z${z}`, dx + 2510, f - 130, 190);
+    this.addCrumble(`ch-c3-z${z}`, dx + 2780, f - 90, 190);
+    this.addMoving(`ch-m3-z${z}`, dx + 2540, f + 10, 260, 240, 0, 1.05, 0.7);
+    this.updrafts.push({ x: dx + 2520, y: f - 290, w: 220, h: 310, liftAccel: 460, kind: uKind });
+
+    // Chasm 3: Synchronized vertical + horizontal elevator puzzle
+    this.addPhase(`ch-p3-z${z}`, dx + 3780, f - 60, 185, 3.4, 0.0);
+    this.addMoving(`ch-m4-z${z}`, dx + 4080, f - 120, 200, 110, 80, 1.15, 0.5);
+    this.addPhase(`ch-p4-z${z}`, dx + 4410, f - 110, 190, 3.4, 1.6);
+
+    // Island high platforms & bounce pads
+    this.platforms.push(
+      { x: dx + 1740, y: f - 140, w: 260, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 3240, y: f - 130, w: 300, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 4860, y: f - 90, w: 280, h: 16, kind: 'elevated', oneWay: true },
+    );
+    this.addBouncePad(dx + 580, f, 58, -810);
+    this.addBouncePad(dx + 1860, f - 50, 58, -780);
+    this.addBouncePad(dx + 3560, f - 20, 58, -790);
+    this.boostPads.push({ x: dx + 5160, y: f, w: 120, dir: 1, launchVx: 660, launchVy: -150 });
+  }
+
+  /** Grand Mid-Boss Colosseum with multi-tier arena & clean boost exit */
+  private buildZoneMidbossColosseum(dx: number, z: number, stageId: StageId): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const hzKind = this.getStageHazardKind(stageId);
+
+    this.platforms.push({ x: dx, y: f, w: 5600, h, kind: 'ground' });
+
+    // Stepped dramatic approach (dx + 200..2300)
+    this.platforms.push(
+      { x: dx + 300, y: f - 80, w: 320, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 740, y: f - 160, w: 380, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 1260, y: f - 90, w: 340, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 1720, y: f - 170, w: 420, h: 16, kind: 'bridge', oneWay: true },
+    );
+    this.boostPads.push(
+      { x: dx + 900, y: f - 160, w: 110, dir: 1, launchVx: 640, launchVy: -140 },
+      { x: dx + 2240, y: f, w: 120, dir: 1, launchVx: 620, launchVy: -110 },
+    );
+    this.addHazard(`mb-h1-z${z}`, dx + 1520, f - 190, 50, 190, hzKind, 3.8, 0.3, 0.9, 0.9, 13);
+
+    // Grand Colosseum Arena (dx + 2500..3900) — clean sightlines for Dark Rival Mid-Boss!
+    this.platforms.push(
+      { x: dx + 2660, y: f - 84, w: 220, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 3020, y: f - 168, w: 360, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3520, y: f - 84, w: 220, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 2800, y: f - 252, w: 200, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3400, y: f - 252, w: 200, h: 16, kind: 'bridge', oneWay: true },
+    );
+    this.addBouncePad(dx + 2560, f, 58, -820);
+    this.addBouncePad(dx + 3780, f, 58, -820);
+
+    // Victory sprint exit (dx + 4100..5500)
+    this.platforms.push(
+      { x: dx + 4220, y: f - 90, w: 380, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 4740, y: f - 170, w: 420, h: 16, kind: 'bridge', oneWay: true },
+    );
+    this.addConveyor(dx + 4180, f, 620, 210);
+    this.addLaserGate(`mb-l1-z${z}`, dx + 5060, f - 220, 18, 220, 3.6, 0.8, 0.9, 0.9, 13);
+    this.boostPads.push({ x: dx + 5220, y: f, w: 120, dir: 1, launchVx: 660, launchVy: -150 });
+  }
+
+  /** Stepped canyon terrain with real elevated ground plateaus (not a flat floor!) */
+  private buildZoneSteppedCanyon(dx: number, z: number, stageId: StageId, seed: number): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const hzKind = this.getStageHazardKind(stageId);
+
+    // Alternating stepped canyon ground plateaus (rising up to f - 220 and descending back to f)
+    this.platforms.push(
+      { x: dx, y: f, w: 860, h, kind: 'ground' },
+      { x: dx + 840, y: f - 72, w: 920, h: h + 72, kind: 'ground' },
+      { x: dx + 1740, y: f - 144, w: 960, h: h + 144, kind: 'ground' },
+      { x: dx + 2680, y: f - 216, w: 940, h: h + 216, kind: 'ground' },
+      { x: dx + 3600, y: f - 144, w: 820, h: h + 144, kind: 'ground' },
+      { x: dx + 4400, y: f - 72, w: 640, h: h + 72, kind: 'ground' },
+      { x: dx + 5020, y: f, w: 580, h, kind: 'ground' },
+    );
+
+    // Extra aerial shortcut decks above the canyon terraces
+    this.platforms.push(
+      { x: dx + 460, y: f - 110, w: 260, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 1280, y: f - 178, w: 300, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2200, y: f - 252, w: 320, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2980, y: f - 332, w: 340, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3820, y: f - 240, w: 320, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 4580, y: f - 165, w: 260, h: 16, kind: 'elevated', oneWay: true },
+    );
+
+    this.addConveyor(dx + 1020, f - 72, 420, (z + seed) % 2 === 0 ? 180 : -165);
+    this.addConveyor(dx + 2860, f - 216, 480, 195);
+    this.addBouncePad(dx + 770, f, 58, -770);
+    this.addBouncePad(dx + 1670, f - 72, 58, -770);
+    this.addBouncePad(dx + 2610, f - 144, 58, -780);
+    this.addHazard(`can-h1-z${z}`, dx + 1460, f - 250, 50, 178, hzKind, 3.6, 0.2, 0.9, 0.9, 13);
+    this.addHazard(`can-h2-z${z}`, dx + 2360, f - 320, 50, 176, hzKind, 3.4, 1.0, 0.9, 0.9, 14);
+    this.addHazard(`can-h3-z${z}`, dx + 3320, f - 390, 50, 174, hzKind, 3.5, 1.8, 0.9, 0.9, 14);
+    this.addLaserGate(`can-l1-z${z}`, dx + 3940, f - 350, 18, 206, 3.4, 0.6, 0.9, 0.9, 14);
+    this.addLaserGate(`can-l2-z${z}`, dx + 4780, f - 280, 18, 208, 3.4, 1.5, 0.9, 0.9, 14);
+  }
+
+  /** Escalating finale sprint combining boosts, moving decks, phase bridges & recovery landing before Boss Gate */
+  private buildZoneFinalApproach(dx: number, z: number, stageId: StageId): void {
+    const f = this.floorY;
+    const h = this.height - f;
+    const hzKind = this.getStageHazardKind(stageId);
+    const uKind = this.getStageUpdraftKind(stageId);
+
+    this.platforms.push(
+      { x: dx, y: f, w: 1380, h, kind: 'ground' },
+      { x: dx + 1780, y: f - 70, w: 1200, h: h + 70, kind: 'ground' },
+      { x: dx + 3380, y: f - 130, w: 940, h: h + 130, kind: 'ground' },
+      { x: dx + 4300, y: f, w: 1300, h, kind: 'ground' },
+    );
+    this.pits.push(
+      { x: dx + 1380, w: 400, respawnX: dx + 1300, respawnY: f },
+      { x: dx + 2980, w: 400, respawnX: dx + 2900, respawnY: f - 70 },
+    );
+
+    this.platforms.push(
+      { x: dx + 380, y: f - 100, w: 300, h: 16, kind: 'elevated', oneWay: true },
+      { x: dx + 820, y: f - 190, w: 340, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2060, y: f - 170, w: 360, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 2520, y: f - 260, w: 340, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 3620, y: f - 240, w: 400, h: 16, kind: 'bridge', oneWay: true },
+      { x: dx + 4480, y: f - 110, w: 360, h: 16, kind: 'elevated', oneWay: true },
+    );
+
+    this.addMoving(`fin-m1-z${z}`, dx + 1500, f - 100, 175, 85, 45, 1.35, 0.0);
+    this.addPhase(`fin-p1-z${z}`, dx + 3070, f - 150, 210, 3.2, 0.4);
+    this.updrafts.push(
+      { x: dx + 1400, y: f - 280, w: 360, h: 300, liftAccel: 540, kind: uKind },
+      { x: dx + 3000, y: f - 300, w: 360, h: 320, liftAccel: 540, kind: uKind },
+    );
+    this.boostPads.push(
+      { x: dx + 190, y: f, w: 120, dir: 1, launchVx: 660, launchVy: -180 },
+      { x: dx + 1880, y: f - 70, w: 120, dir: 1, launchVx: 680, launchVy: -200 },
+      { x: dx + 3460, y: f - 130, w: 120, dir: 1, launchVx: 680, launchVy: -150 },
+      { x: dx + 4980, y: f, w: 120, dir: 1, launchVx: 640, launchVy: -120 },
+    );
+    this.addBouncePad(dx + 1280, f, 58, -860);
+    this.addBouncePad(dx + 2880, f - 70, 58, -870);
+    this.addHazard(`fin-h1-z${z}`, dx + 680, f - 210, 50, 210, hzKind, 3.4, 0.0, 0.85, 0.85, 14);
+    this.addHazard(`fin-h2-z${z}`, dx + 2380, f - 270, 50, 200, hzKind, 3.2, 1.0, 0.85, 0.85, 14);
+    this.addLaserGate(`fin-l1-z${z}`, dx + 3920, f - 340, 18, 210, 3.2, 0.4, 0.85, 0.9, 15);
+    this.addLaserGate(`fin-l2-z${z}`, dx + 4820, f - 220, 18, 220, 3.2, 1.3, 0.85, 0.9, 15);
+  }
+
+  /** Remove any hazards/lasers overlapping the secret sanctuary chamber so it is always safe */
+  private clearHazardsInRect(r: { x: number; y: number; w: number; h: number }): void {
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const hz = this.hazards[i];
+      if (hz.x + hz.w > r.x && hz.x < r.x + r.w && hz.y + hz.h > r.y && hz.y < r.y + r.h) {
+        this.hazards.splice(i, 1);
+      }
+    }
+    for (let i = this.laserGates.length - 1; i >= 0; i--) {
+      const lg = this.laserGates[i];
+      if (lg.x + lg.w > r.x && lg.x < r.x + r.w && lg.y + lg.h > r.y && lg.y < r.y + r.h) {
+        this.laserGates.splice(i, 1);
+      }
+    }
+  }
+
+  private configureMagmaSecretRoom(): void {
+    const f = this.floorY;
+    const roomRect = { x: 9560, y: f - 330, w: 480, h: 140 };
+    this.clearHazardsInRect(roomRect);
+    this.clearHazardsInRect({ x: 9420, y: f - 240, w: 200, h: 240 });
+    this.platforms.push(
+      // Guaranteed solid safety ground under the secret entrance & chamber
+      { x: 9315, y: f, w: 825, h: this.height - f, kind: 'ground' },
+      // Secret upper sanctuary floor & subtle left access ledge
+      { x: roomRect.x, y: f - 190, w: roomRect.w, h: 18, kind: 'bridge', oneWay: true },
+      { x: 9440, y: f - 98, w: 96, h: 14, kind: 'elevated', oneWay: true },
+    );
+    this.addBouncePad(9520, f, 58, -920);
+    this.secretRoom = {
+      upgradeId: 'armor',
+      roomRect,
+      capsuleX: 9800,
+      capsuleY: f - 190,
+      hintX: 9545,
+      hintY: f - 64,
+      hintDirection: 'up',
+      hintLabel: 'HIDDEN CHAMBER ▲',
+      radioHint: '上空の溶鉱炉ダクトから異常な生体反応を感知！跳躍パッドで上層へ上がれるかもしれない！',
+      entryWarpX: 9495,
+      entryWarpY: f,
+    };
+  }
+
+  private configureVoltSecretRoom(): void {
+    const f = this.floorY;
+    const roomRect = { x: 14420, y: f - 340, w: 480, h: 140 };
+    this.clearHazardsInRect(roomRect);
+    this.clearHazardsInRect({ x: 14200, y: f - 240, w: 220, h: 240 });
+    this.platforms.push(
+      { x: 14095, y: f, w: 885, h: this.height - f, kind: 'ground' },
+      { x: roomRect.x, y: f - 200, w: roomRect.w, h: 18, kind: 'bridge', oneWay: true },
+      { x: 14330, y: f - 102, w: 100, h: 14, kind: 'elevated', oneWay: true },
+    );
+    this.addBouncePad(14290, f, 58, -930);
+    this.secretRoom = {
+      upgradeId: 'booster',
+      roomRect,
+      capsuleX: 14660,
+      capsuleY: f - 200,
+      hintX: 14315,
+      hintY: f - 64,
+      hintDirection: 'up-right',
+      hintLabel: 'SIGNAL ▲▶',
+      radioHint: '送電塔の上層フレームに未登録の補助回路反応！跳躍パッドから右上の高架へ飛び乗ってみろ！',
+      entryWarpX: 14275,
+      entryWarpY: f,
+    };
+  }
+
+  private configurePhantomSecretRoom(): void {
+    const f = this.floorY;
+    const roomRect = { x: 20060, y: f - 330, w: 480, h: 140 };
+    this.clearHazardsInRect(roomRect);
+    this.clearHazardsInRect({ x: 19860, y: f - 240, w: 220, h: 240 });
+    this.platforms.push(
+      { x: 19740, y: f, w: 880, h: this.height - f, kind: 'ground' },
+      { x: roomRect.x, y: f - 190, w: roomRect.w, h: 18, kind: 'bridge', oneWay: true },
+      { x: 19950, y: f - 98, w: 96, h: 14, kind: 'elevated', oneWay: true },
+    );
+    this.addBouncePad(19940, f, 58, -920);
+    this.secretRoom = {
+      upgradeId: 'overlink',
+      roomRect,
+      capsuleX: 20300,
+      capsuleY: f - 190,
+      hintX: 19965,
+      hintY: f - 64,
+      hintDirection: 'up',
+      hintLabel: 'DATA CACHE ▲',
+      radioHint: '電脳グリッドの頭上に隠蔽されたデータキャッシュがある！真上の空間をスキャンしてみよう！',
+      entryWarpX: 19920,
+      entryWarpY: f,
+    };
   }
 
   private addMoving(
@@ -635,80 +1188,132 @@ export class Stage implements StageLike {
   }
 
   // =========================================================================
-  // 5. GRAVITY — 軌道重力エレベーター (Ascending Elevator Tower, 1600x2800)
-  // Climb from y=2700 up to the summit boss arena at y=500!
+  // 5. GRAVITY — 軌道重力エレベーター (Ascending Elevator Tower, 1600x14800)
+  // Climb from y=14700 up to the summit boss arena at y=500! (5.3x taller)
   // =========================================================================
   private buildGravity(): void {
     this.width = 1600;
-    this.height = 2800;
-    this.floorY = 2700;
+    this.height = 14800;
+    this.floorY = 14700;
     this.spawnX = 280;
-    this.spawnY = 2700;
+    this.spawnY = 14700;
     this.bossGateX = 0;
-    this.bossGateY = 580;
+    this.bossGateY = 600;
     this.bossArenaStartX = 0;
     this.bossArenaMinY = 0;
-    this.bossArenaMaxY = 620;
+    this.bossArenaMaxY = 640;
     this.bossFloorY = 500;
 
-    // Base landing deck
-    this.platforms.push({ x: 0, y: 2700, w: 1600, h: 100, kind: 'ground' });
-
-    // Alternating tower floors climbing bottom (2700) -> summit (500)
-    const tiers: Array<{ y: number; side: 'L' | 'R' | 'C' }> = [
-      { y: 2480, side: 'R' },
-      { y: 2260, side: 'L' },
-      { y: 2040, side: 'R' },
-      { y: 1820, side: 'L' },
-      { y: 1600, side: 'C' }, // Mid-boss battle deck!
-      { y: 1380, side: 'R' },
-      { y: 1160, side: 'L' },
-      { y: 940, side: 'R' },
-      { y: 720, side: 'L' },
+    // Register 5 distinct vertical Acts (climb: startPos > endPos)
+    const gravBands: Array<{ arch: ZoneArchetype; start: number; end: number }> = [
+      { arch: 'vert_shaft', start: 14800, end: 11800 },
+      { arch: 'vert_express', start: 11800, end: 9000 },
+      { arch: 'vert_atrium', start: 9000, end: 6400 },
+      { arch: 'vert_maze', start: 6400, end: 3400 },
+      { arch: 'vert_rush', start: 3400, end: 0 },
     ];
-    for (const t of tiers) {
-      if (t.side === 'C') {
+    gravBands.forEach((b, i) => {
+      const info = this.getZoneDisplayInfo(b.arch);
+      this.zones.push({
+        index: i,
+        code: `AREA ${i + 1}/5`,
+        name: info.name,
+        subtitle: info.subtitle,
+        archetype: b.arch,
+        startPos: b.start,
+        endPos: b.end,
+        tintColor: info.tintColor,
+      });
+    });
+
+    // Base landing deck
+    this.platforms.push({ x: 0, y: 14700, w: 1600, h: 100, kind: 'ground' });
+
+    // ~62 alternating tower tiers climbing from y=14480 to y=720, varied by vertical Act
+    const step = 225;
+    let idx = 0;
+    for (let y = 14480; y >= 720; y -= step) {
+      const isMidDeck = Math.abs(y - 7730) <= step * 0.55;
+      const isSecretDeck = Math.abs(y - 8040) <= step * 0.55;
+      const isExpress = y < 11800 && y >= 9000;
+      const isMaze = y < 6400 && y >= 3400;
+      const isRush = y < 3400;
+
+      if (isMidDeck) {
         this.platforms.push(
-          { x: 240, y: t.y, w: 1120, h: 22, kind: 'bridge', oneWay: true },
-          { x: 400, y: t.y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
-          { x: 1020, y: t.y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 220, y, w: 1160, h: 22, kind: 'bridge', oneWay: true },
+          { x: 380, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 1040, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
         );
-      } else if (t.side === 'R') {
+        this.addBouncePad(770, y, 62, -820);
+      } else if (isExpress) {
+        // High-speed express lift zone: smaller side pads + super bounce pads
+        const right = idx % 2 === 0;
+        this.platforms.push({ x: right ? 980 : 120, y, w: 480, h: 18, kind: 'elevated', oneWay: true });
+        this.addBouncePad(right ? 1160 : 280, y, 64, -960);
+      } else if (idx % 2 === 0) {
         this.platforms.push(
-          { x: 640, y: t.y, w: 860, h: 20, kind: 'elevated', oneWay: true },
-          { x: 340, y: t.y + 110, w: 240, h: 16, kind: 'bridge', oneWay: true },
+          { x: 640, y, w: 860, h: 20, kind: 'elevated', oneWay: true },
+          { x: 340, y: y + 112, w: 240, h: 16, kind: 'bridge', oneWay: true },
         );
+        if (idx % 3 === 0 || isRush) this.addBouncePad(1080, y, 62, isRush ? -900 : -790);
       } else {
         this.platforms.push(
-          { x: 100, y: t.y, w: 860, h: 20, kind: 'elevated', oneWay: true },
-          { x: 1020, y: t.y + 110, w: 240, h: 16, kind: 'bridge', oneWay: true },
+          { x: 100, y, w: 860, h: 20, kind: 'elevated', oneWay: true },
+          { x: 1020, y: y + 112, w: 240, h: 16, kind: 'bridge', oneWay: true },
         );
+        if (idx % 3 === 1 || isRush) this.addBouncePad(460, y, 62, isRush ? -900 : -790);
       }
+
+      if (isMaze && idx % 2 === 0) {
+        this.addPhase(`grav-p-${idx}`, idx % 4 === 0 ? 520 : 880, y - 110, 220, 3.4, idx * 0.6);
+        this.addCrumble(`grav-c-${idx}`, 680, y - 110, 180);
+      }
+
+      // Vertical elevators
+      if (!isExpress && idx % 3 === 0 && y > 1050) {
+        const ex = idx % 6 === 0 ? 240 : 1100;
+        this.addMoving(`grav-elev-${idx}`, ex, y - 160, 260, 0, 240, 0.9 + (idx % 4) * 0.05, idx * 0.7);
+      }
+
+      // Continuous super-updraft tubes in Express Act
+      if (isExpress && idx % 3 === 0) {
+        this.updrafts.push({ x: 660, y: y - 520, w: 280, h: 680, liftAccel: 620, kind: 'gravity' });
+      } else if (idx % 5 === 1 && y > 1100) {
+        const ux = idx % 10 === 1 ? 1180 : 180;
+        this.updrafts.push({ x: ux, y: y - 340, w: 160, h: 520, liftAccel: 420, kind: 'gravity' });
+      }
+
+      // Laser safety gates
+      if (idx % 4 === 2 && !isSecretDeck && !isMidDeck && !isExpress) {
+        this.addLaserGate(`grav-l-${idx}`, idx % 8 === 2 ? 640 : 880, y - 220, 18, 220, 3.8, idx * 0.45, 0.95, 0.9, 12);
+      }
+      idx++;
     }
 
-    // 4 large staggered vertical elevator platforms!
-    this.addMoving('grav-elev-1', 260, 2320, 260, 0, 260, 0.85, 0.0);
-    this.addMoving('grav-elev-2', 1120, 1900, 260, 0, 280, 0.9, 1.3);
-    this.addMoving('grav-elev-3', 260, 1260, 260, 0, 260, 0.88, 0.7);
-    this.addMoving('grav-elev-4', 1100, 820, 260, 0, 260, 0.92, 2.0);
+    this.addBouncePad(920, 14700, 62, -800);
 
-    // Low-gravity updraft columns + bounce pads for fast vertical flow
-    this.updrafts.push(
-      { x: 1180, y: 2220, w: 160, h: 480, liftAccel: 380, kind: 'gravity' },
-      { x: 180, y: 1580, w: 160, h: 520, liftAccel: 380, kind: 'gravity' },
-      { x: 1180, y: 740, w: 160, h: 520, liftAccel: 380, kind: 'gravity' },
+    // Secret Chamber on left wall at y = 7860..8040 (amplifier upgrade)
+    const roomRect = { x: 40, y: 7860, w: 320, h: 180 };
+    this.clearHazardsInRect(roomRect);
+    this.platforms.push(
+      { x: 40, y: 8040, w: 340, h: 20, kind: 'bridge', oneWay: true },
+      { x: 340, y: 8040, w: 240, h: 20, kind: 'bridge', oneWay: true },
+      { x: 540, y: 8116, w: 160, h: 16, kind: 'elevated', oneWay: true },
     );
-    this.addBouncePad(920, 2700, 62, -780);
-    this.addBouncePad(460, 2260, 62, -760);
-    this.addBouncePad(1080, 2040, 62, -760);
-    this.addBouncePad(780, 1600, 62, -780);
-    this.addBouncePad(1120, 1380, 62, -760);
-    this.addBouncePad(420, 1160, 62, -760);
-    this.addBouncePad(1080, 940, 62, -760);
-    this.addBouncePad(720, 720, 62, -760);
-
-    this.addLaserGate('grav-l1', 640, 2260, 18, 220, 4.0, 0.6, 1.0, 0.9, 12);
-    this.addLaserGate('grav-l2', 880, 1160, 18, 220, 3.8, 1.5, 1.0, 0.9, 12);
+    this.secretRoom = {
+      upgradeId: 'amplifier',
+      roomRect,
+      capsuleX: 160,
+      capsuleY: 8040,
+      hintX: 430,
+      hintY: 7980,
+      hintDirection: 'left',
+      hintLabel: '◀ SECRET WALL',
+      radioHint: 'エレベーター中層・左側の壁奥から高出力エネルギー反応！左のブリッジを渡ってみろ！',
+      entryWarpX: 455,
+      entryWarpY: 8040,
+    };
 
     // Summit Boss Arena (y = 500, x = 0..1600)
     this.platforms.push(
@@ -772,77 +1377,120 @@ export class Stage implements StageLike {
   }
 
   // =========================================================================
-  // 7. HYDRO — 深海冷却プラント (Descending Abyssal Shaft, 1600x2800)
-  // Descend from upper entry deck (y=280) down to abyssal boss trench (y=2700)!
+  // 7. HYDRO — 深海冷却プラント (Descending Abyssal Shaft, 1600x14800)
+  // Descend from upper entry deck (y=280) down to abyssal boss trench (y=14700)! (5.3x taller)
   // =========================================================================
   private buildHydro(): void {
     this.width = 1600;
-    this.height = 2800;
-    this.floorY = 2700;
+    this.height = 14800;
+    this.floorY = 14700;
     this.spawnX = 280;
     this.spawnY = 280;
     this.bossGateX = 0;
-    this.bossGateY = 2280;
+    this.bossGateY = 14280;
     this.bossArenaStartX = 0;
-    this.bossArenaMinY = 2160;
-    this.bossArenaMaxY = 2800;
-    this.bossFloorY = 2700;
+    this.bossArenaMinY = 14160;
+    this.bossArenaMaxY = 14800;
+    this.bossFloorY = 14700;
+
+    // Register 5 distinct vertical Acts (descent: startPos < endPos)
+    const hydroBands: Array<{ arch: ZoneArchetype; start: number; end: number }> = [
+      { arch: 'vert_shaft', start: 0, end: 3000 },
+      { arch: 'vert_express', start: 3000, end: 5800 },
+      { arch: 'vert_atrium', start: 5800, end: 8600 },
+      { arch: 'vert_maze', start: 8600, end: 11800 },
+      { arch: 'vert_rush', start: 11800, end: 14800 },
+    ];
+    hydroBands.forEach((b, i) => {
+      const info = this.getZoneDisplayInfo(b.arch);
+      this.zones.push({
+        index: i,
+        code: `AREA ${i + 1}/5`,
+        name: info.name,
+        subtitle: info.subtitle,
+        archetype: b.arch,
+        startPos: b.start,
+        endPos: b.end,
+        tintColor: info.tintColor,
+      });
+    });
 
     // Upper entry deck (y = 280) with wide drop shaft on the right
     this.platforms.push({ x: 0, y: 280, w: 1180, h: 24, kind: 'ground' });
+    this.addConveyor(440, 280, 320, 150);
 
-    // Alternating left/right descent decks with wide 340-420px drop openings
-    const layers: Array<{ y: number; leftW: number; rightX: number; crumble?: boolean }> = [
-      { y: 540, leftW: 400, rightX: 780 },
-      { y: 800, leftW: 860, rightX: 1240, crumble: true },
-      { y: 1060, leftW: 380, rightX: 760 },
-      { y: 1320, leftW: 880, rightX: 1260 },
-      { y: 1580, leftW: 0, rightX: 0 }, // Mid-boss cavern floor
-      { y: 1860, leftW: 420, rightX: 800, crumble: true },
-      { y: 2120, leftW: 880, rightX: 1240 },
-    ];
-    for (let i = 0; i < layers.length; i++) {
-      const L = layers[i];
-      if (L.y === 1580) {
+    // ~54 alternating descent layers from y=540 to y=14120, varied by vertical Act
+    const step = 255;
+    let idx = 0;
+    for (let y = 540; y <= 14120; y += step) {
+      const isMidCavern = Math.abs(y - 7425) <= step * 0.55;
+      const isExpress = y >= 3000 && y < 5800;
+      const isMaze = y >= 8600 && y < 11800;
+      const isRush = y >= 11800;
+
+      if (isMidCavern) {
         this.platforms.push(
-          { x: 180, y: 1580, w: 1080, h: 22, kind: 'bridge', oneWay: true },
-          { x: 340, y: 1504, w: 180, h: 16, kind: 'elevated', oneWay: true },
-          { x: 960, y: 1504, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 180, y, w: 1080, h: 22, kind: 'bridge', oneWay: true },
+          { x: 340, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
+          { x: 960, y: y - 76, w: 180, h: 16, kind: 'elevated', oneWay: true },
         );
+        this.addBouncePad(740, y, 56, -740);
+        idx++;
         continue;
       }
-      if (L.leftW > 0) {
-        this.platforms.push({ x: 0, y: L.y, w: L.leftW, h: 20, kind: 'elevated', oneWay: true });
+
+      if (isExpress) {
+        // Wide open high-speed drop shaft with cushion currents & side ledges
+        const leftW = idx % 2 === 0 ? 280 : 120;
+        const rightX = idx % 2 === 0 ? 1460 : 1300;
+        this.platforms.push(
+          { x: 0, y, w: leftW, h: 20, kind: 'elevated', oneWay: true },
+          { x: rightX, y, w: 1600 - rightX, h: 20, kind: 'elevated', oneWay: true },
+        );
+        if (idx % 2 === 0) {
+          this.updrafts.push({ x: 560, y: y - 100, w: 480, h: 300, liftAccel: 300, kind: 'current' });
+        }
+        idx++;
+        continue;
       }
-      if (L.rightX < 1600) {
-        this.platforms.push({ x: L.rightX, y: L.y, w: 1600 - L.rightX, h: 20, kind: 'elevated', oneWay: true });
+
+      const leftW = idx % 2 === 0 ? 400 : 880;
+      const rightX = idx % 2 === 0 ? 780 : 1240;
+      this.platforms.push(
+        { x: 0, y, w: leftW, h: 20, kind: 'elevated', oneWay: true },
+        { x: rightX, y, w: 1600 - rightX, h: 20, kind: 'elevated', oneWay: true },
+      );
+
+      if (idx % 3 === 1 || isMaze) {
+        this.addCrumble(`hydro-c-${idx}`, leftW + 70, y, Math.max(120, rightX - leftW - 140));
       }
-      if (L.crumble) {
-        this.addCrumble(`hydro-c-${i}`, L.leftW + 70, L.y, Math.max(120, L.rightX - L.leftW - 140));
+      if (isMaze && idx % 2 === 0) {
+        this.addPhase(`hydro-p-${idx}`, 580, y + 110, 260, 3.2, idx * 0.5);
       }
+      if (idx % 3 === 0 || isRush) {
+        const dir = idx % 6 === 0 ? 170 : -170;
+        const cx = idx % 6 === 0 ? 220 : 900;
+        this.addConveyor(cx, y, 300, dir);
+      }
+      if (idx % 4 === 2) {
+        const ux = idx % 8 === 2 ? 1200 : 420;
+        this.updrafts.push({ x: ux, y: y - 260, w: 300, h: 260, liftAccel: 340, kind: 'current' });
+      }
+      if (idx % 5 === 3 || isMaze) {
+        this.addMoving(`hydro-barge-${idx}`, 590, y + 125, 190, 140, 0, 1.2, idx * 0.9);
+      }
+      if (idx % 6 === 4) {
+        this.addBouncePad(idx % 12 === 4 ? 960 : 520, y, 56, -720);
+      }
+      idx++;
     }
 
-    // Backflow conveyors & upward water currents softening descent
-    this.addConveyor(440, 280, 320, 150);
-    this.addConveyor(900, 1060, 320, -145);
-    this.addConveyor(240, 1320, 320, 145);
-    this.updrafts.push(
-      { x: 1220, y: 280, w: 300, h: 260, liftAccel: 320, kind: 'current' },
-      { x: 430, y: 1060, w: 300, h: 260, liftAccel: 320, kind: 'current' },
-      { x: 450, y: 1860, w: 320, h: 280, liftAccel: 340, kind: 'current' },
-    );
-    this.addMoving('hydro-barge-1', 590, 670, 180, 120, 0, 1.15, 0);
-    this.addMoving('hydro-barge-2', 590, 1990, 180, 120, 0, 1.25, 1.4);
-    this.addBouncePad(960, 540, 56, -720);
-    this.addBouncePad(520, 1320, 56, -720);
-    this.addBouncePad(740, 1580, 56, -740);
-
-    // Abyssal Boss Trench (y = 2700, x = 0..1600)
+    // Abyssal Boss Trench (y = 14700, x = 0..1600)
     this.platforms.push(
-      { x: 0, y: 2700, w: 1600, h: 100, kind: 'arena' },
-      { x: 260, y: 2624, w: 180, h: 16, kind: 'elevated', oneWay: true },
-      { x: 710, y: 2554, w: 180, h: 16, kind: 'bridge', oneWay: true },
-      { x: 1160, y: 2624, w: 180, h: 16, kind: 'elevated', oneWay: true },
+      { x: 0, y: 14700, w: 1600, h: 100, kind: 'arena' },
+      { x: 260, y: 14624, w: 180, h: 16, kind: 'elevated', oneWay: true },
+      { x: 710, y: 14554, w: 180, h: 16, kind: 'bridge', oneWay: true },
+      { x: 1160, y: 14624, w: 180, h: 16, kind: 'elevated', oneWay: true },
     );
   }
 

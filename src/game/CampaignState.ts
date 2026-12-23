@@ -1,5 +1,5 @@
 import { EIGHT_STAGE_IDS } from './StagesCatalog';
-import { StageId } from './types';
+import { StageId, UPGRADE_IDS, UpgradeId } from './types';
 
 const STORAGE_KEY = 'chromeVanguard.campaign.v1';
 
@@ -8,15 +8,18 @@ interface PersistedCampaign {
   clearedStages: StageId[];
   omegaAwakened: boolean;
   finalCleared: boolean;
+  unlockedUpgrades: UpgradeId[];
 }
 
 const VALID_STAGE_IDS = new Set<StageId>(['intro', ...EIGHT_STAGE_IDS, 'final']);
+const VALID_UPGRADE_IDS = new Set<UpgradeId>(UPGRADE_IDS);
 
 export class CampaignState {
   public introCleared = false;
   public clearedStages: StageId[] = [];
   public omegaAwakened = false;
   public finalCleared = false;
+  public unlockedUpgrades: UpgradeId[] = [];
 
   constructor() {
     this.load();
@@ -46,6 +49,16 @@ export class CampaignState {
       if (this.clearedStages.includes('final')) {
         this.finalCleared = true;
       }
+      if (Array.isArray(data.unlockedUpgrades)) {
+        const seenUp = new Set<UpgradeId>();
+        this.unlockedUpgrades = [];
+        for (const id of data.unlockedUpgrades) {
+          if (typeof id === 'string' && VALID_UPGRADE_IDS.has(id as UpgradeId) && !seenUp.has(id as UpgradeId)) {
+            seenUp.add(id as UpgradeId);
+            this.unlockedUpgrades.push(id as UpgradeId);
+          }
+        }
+      }
     } catch {
       /* storage unavailable */
     }
@@ -58,6 +71,7 @@ export class CampaignState {
         clearedStages: this.clearedStages,
         omegaAwakened: this.omegaAwakened,
         finalCleared: this.finalCleared,
+        unlockedUpgrades: this.unlockedUpgrades,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -114,11 +128,23 @@ export class CampaignState {
     this.save();
   }
 
+  unlockUpgrade(id: UpgradeId): boolean {
+    if (this.unlockedUpgrades.includes(id)) return false;
+    this.unlockedUpgrades.push(id);
+    this.save();
+    return true;
+  }
+
+  hasUpgrade(id: UpgradeId): boolean {
+    return this.unlockedUpgrades.includes(id);
+  }
+
   resetCampaign(): void {
     this.introCleared = false;
     this.clearedStages = [];
     this.omegaAwakened = false;
     this.finalCleared = false;
+    this.unlockedUpgrades = [];
     this.save();
   }
 }

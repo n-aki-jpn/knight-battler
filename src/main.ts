@@ -41,6 +41,7 @@ const btnGather = document.getElementById('btn-gather') as HTMLButtonElement | n
 const btnWarp = document.getElementById('btn-warp') as HTMLButtonElement | null;
 const btnLink = document.getElementById('btn-link') as HTMLButtonElement | null;
 const btnBoss = document.getElementById('btn-boss') as HTMLButtonElement | null;
+const btnSecret = document.getElementById('btn-secret') as HTMLButtonElement | null;
 const btnDown = document.getElementById('btn-down') as HTMLButtonElement | null;
 const btnPad = document.getElementById('btn-pad') as HTMLButtonElement | null;
 const btnPadPub = document.getElementById('btn-pad-pub') as HTMLButtonElement | null;
@@ -181,6 +182,10 @@ btnLink?.addEventListener('click', () => {
 
 btnBoss?.addEventListener('click', () => {
   instance.triggerBossGate();
+});
+
+btnSecret?.addEventListener('click', () => {
+  instance.warpToSecretRoom();
 });
 
 btnDown?.addEventListener('click', () => {

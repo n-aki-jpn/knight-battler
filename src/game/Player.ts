@@ -6,6 +6,7 @@ import {
   InputSnapshot,
   PLAYER_ACCENT_COLORS,
   PlayerState,
+  UpgradeId,
   WeaponId,
 } from './types';
 
@@ -70,6 +71,16 @@ export class Player implements PlayerState {
   public warpStrikeTimer = 0;
   public warpTargetId = 0;
   public equippedWeapon: WeaponId | null = null;
+  public attackDamageMult = 1.0;
+  public speedBonus = 1.0;
+  public bonusAirDash = false;
+  public bonusJumps = 0;
+  public dashCooldownMult = 1.0;
+  public damageTakenMult = 1.0;
+  public chargeSpeedMult = 1.0;
+  public warpCooldownMult = 1.0;
+  public startingLives = 3;
+  private hpBonusMult = 1.0;
 
   public animTime = 0;
   public pose: PlayerState['pose'] = 'idle';
@@ -94,10 +105,44 @@ export class Player implements PlayerState {
 
   private applyHeroStats(): void {
     const profile = HERO_PROFILES[this.heroId];
-    this.maxJumps = profile.maxJumps;
+    this.maxJumps = profile.maxJumps + this.bonusJumps;
     this.jumpsRemaining = this.maxJumps;
-    this.maxHp = profile.hp;
+    this.maxHp = Math.round(profile.hp * this.hpBonusMult);
     this.hp = this.maxHp;
+  }
+
+  public applyUpgrades(upgrades: UpgradeId[]): void {
+    const hasArmor = upgrades.includes('armor');
+    const hasBooster = upgrades.includes('booster');
+    const hasAmplifier = upgrades.includes('amplifier');
+    const hasOverlink = upgrades.includes('overlink');
+
+    const prevMaxHp = this.maxHp;
+    const hpRatio = prevMaxHp > 0 ? this.hp / prevMaxHp : 1;
+
+    this.hpBonusMult = hasArmor ? 1.3 : 1.0;
+    this.damageTakenMult = hasArmor ? 0.75 : 1.0;
+
+    this.speedBonus = hasBooster ? 1.18 : 1.0;
+    this.bonusAirDash = hasBooster;
+    this.bonusJumps = hasBooster ? 1 : 0;
+    this.dashCooldownMult = hasBooster ? 0.7 : 1.0;
+
+    this.attackDamageMult = hasAmplifier ? 1.25 : 1.0;
+    this.chargeSpeedMult = hasAmplifier ? 1.35 : 1.0;
+
+    this.warpCooldownMult = hasOverlink ? 0.5 : 1.0;
+    this.startingLives = hasOverlink ? 4 : 3;
+
+    const profile = HERO_PROFILES[this.heroId];
+    this.maxJumps = profile.maxJumps + this.bonusJumps;
+    if (this.jumpsRemaining > this.maxJumps) {
+      this.jumpsRemaining = this.maxJumps;
+    }
+    this.maxHp = Math.round(profile.hp * this.hpBonusMult);
+    if (!this.downed) {
+      this.hp = Math.max(1, Math.min(this.maxHp, Math.round(this.maxHp * hpRatio)));
+    }
   }
 
   public grantWarpArrival(): void {
@@ -105,7 +150,7 @@ export class Player implements PlayerState {
     this.vy = 0;
     this.invulnTimer = WARP_INVULN_DURATION;
     this.hoverTimer = WARP_HOVER_DURATION;
-    this.warpCooldown = WARP_COOLDOWN_DURATION;
+    this.warpCooldown = WARP_COOLDOWN_DURATION * this.warpCooldownMult;
     this.warpStrikeTimer = WARP_STRIKE_WINDOW;
     this.jumpsRemaining = this.maxJumps;
     this.grounded = false;
@@ -113,7 +158,8 @@ export class Player implements PlayerState {
 
   public takeDamage(amount: number): boolean {
     if (this.downed || this.invulnTimer > 0) return false;
-    this.hp = Math.max(0, this.hp - amount);
+    const mitigated = Math.max(1, Math.round(amount * this.damageTakenMult));
+    this.hp = Math.max(0, this.hp - mitigated);
     this.invulnTimer = 0.65;
     if (this.hp <= 0) {
       this.enterDownedState();
@@ -216,17 +262,18 @@ export class Player implements PlayerState {
     }
 
     // Dash trigger
-    const dashCd = this.heroId === 'kai' ? KAI_DASH_COOLDOWN : DASH_COOLDOWN;
+    const canAirDash = profile.airDash || this.bonusAirDash;
+    const dashCd = (this.heroId === 'kai' ? KAI_DASH_COOLDOWN : DASH_COOLDOWN) * this.dashCooldownMult;
     if (input.dashPressed && this.dashCooldown <= 0 && this.dashTimer <= 0) {
       this.dashTimer = DASH_DURATION;
       this.dashCooldown = dashCd;
-      this.vx = this.facing * DASH_SPEED * (this.heroId === 'kai' ? 1.12 : 1);
+      this.vx = this.facing * DASH_SPEED * (this.heroId === 'kai' ? 1.12 : 1) * (this.bonusAirDash ? 1.08 : 1);
       events.dashed = true;
       if (this.heroId === 'axel') {
         // AXEL startup invuln dash (Phase 3 spec: 0.22s)
         this.invulnTimer = Math.max(this.invulnTimer, 0.22);
       }
-      if (!this.grounded && profile.airDash) {
+      if (!this.grounded && canAirDash) {
         this.vy = 0;
       }
     }
@@ -253,7 +300,7 @@ export class Player implements PlayerState {
     }
 
     if (input.attackHeld) {
-      this.chargeTime = Math.min(1.4, this.chargeTime + dt);
+      this.chargeTime = Math.min(1.4, this.chargeTime + dt * this.chargeSpeedMult);
       const level: 0 | 1 | 2 =
         this.chargeTime >= 1.1 ? 2 : this.chargeTime >= 0.5 ? 1 : 0;
       if (level > this.lastChargeLevel) {
@@ -279,9 +326,9 @@ export class Player implements PlayerState {
 
     if (this.dashTimer > 0) {
       this.dashTimer = Math.max(0, this.dashTimer - dt);
-      this.vx = this.facing * DASH_SPEED * (this.heroId === 'kai' ? 1.12 : 1);
+      this.vx = this.facing * DASH_SPEED * (this.heroId === 'kai' ? 1.12 : 1) * (this.bonusAirDash ? 1.08 : 1);
     } else {
-      const targetVx = input.moveX * MOVE_SPEED * profile.speedMult;
+      const targetVx = input.moveX * MOVE_SPEED * profile.speedMult * this.speedBonus;
       const baseAccel = this.grounded ? 18 * stage.physics.frictionScale : 11;
       const accel = Math.max(1.5, baseAccel);
       this.vx += (targetVx - this.vx) * Math.min(1, accel * dt);
@@ -318,7 +365,7 @@ export class Player implements PlayerState {
     // Gravity (paused briefly during warp hover safety grace period or air-dash)
     if (this.hoverTimer > 0) {
       this.vy = 0;
-    } else if (this.dashTimer > 0 && profile.airDash && !this.grounded) {
+    } else if (this.dashTimer > 0 && canAirDash && !this.grounded) {
       this.vy = 0;
     } else {
       this.vy = Math.min(stageMaxFall, this.vy + stageGravity * dt);

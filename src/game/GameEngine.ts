@@ -13,6 +13,7 @@ import { Stage } from './Stage';
 import { getStageConfig, GRID_STAGE_ORDER } from './StagesCatalog';
 import { StorySystem } from './StorySystem';
 import {
+  AreaBannerState,
   FIXED_DT,
   GameDebugHandle,
   GamePhase,
@@ -27,6 +28,7 @@ import {
   SplitMode,
   StageId,
   StagePickup,
+  UPGRADE_CATALOG,
   WarpEffect,
   WeaponBannerState,
   WeaponId,
@@ -115,6 +117,11 @@ export class GameEngine {
   private pauseCursor = 0;
   private pickups: StagePickup[] = [];
   private nextPickupId = 1;
+  private secretHintFired = false;
+  private secretRoomVisitedThisRun = false;
+  private currentZoneIndex = 0;
+  private areaBanner: AreaBannerState | null = null;
+  private manualWarpTargetPlayers = new Set<number>();
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -480,12 +487,29 @@ export class GameEngine {
     this.allDownRespawnDelay = null;
     this.warpEffects = [];
     this.input.spreadMode = false;
+    this.secretHintFired = false;
+    this.secretRoomVisitedThisRun = false;
+    this.manualWarpTargetPlayers.clear();
+    this.currentZoneIndex = 0;
+    this.areaBanner = null;
+    if (this.stage.zones.length > 1) {
+      const z0 = this.stage.zones[0];
+      this.areaBanner = {
+        code: z0.code,
+        name: z0.name,
+        subtitle: z0.subtitle,
+        accentColor: cfg.theme.accentColor,
+        timer: 2.6,
+        maxTimer: 2.6,
+      };
+    }
+    this.syncPlayerUpgrades();
     this.spawnInitialStagePickups();
 
     for (let i = 0; i < this.players.length; i++) {
       const p = this.players[i];
       if (p.downed) p.revive();
-      p.lives = 3;
+      p.lives = p.startingLives;
       p.x = this.stage.spawnX + i * 52;
       p.y = this.stage.spawnY;
       p.vx = 0;
@@ -566,7 +590,48 @@ export class GameEngine {
     const p = this.players[playerId];
     if (!p) return;
     p.setHero(heroId);
+    p.applyUpgrades(this.campaign.unlockedUpgrades);
+    p.hp = p.maxHp;
     this.sound.play('uiMove');
+    this.emitState();
+  }
+
+  private syncPlayerUpgrades(): void {
+    const upgrades = this.campaign.unlockedUpgrades;
+    this.combat.linkGainMult = upgrades.includes('overlink') ? 1.5 : 1.0;
+    for (const p of this.players) {
+      p.applyUpgrades(upgrades);
+    }
+  }
+
+  public warpToSecretRoom(): void {
+    const sr = this.stage.secretRoom;
+    if (!sr) return;
+    this.sound.unlock();
+    if (this.phase !== 'playing') {
+      this.selectStage(this.currentStageId);
+    }
+    this.paused = false;
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      if (p.downed) p.revive();
+      p.x = sr.entryWarpX + i * 32;
+      p.y = sr.entryWarpY;
+      p.vx = 0;
+      p.vy = 0;
+      p.invulnTimer = 1.5;
+      p.grounded = true;
+      this.warpEffects.push({
+        x: p.x,
+        y: p.y,
+        accentColor: p.accentColor,
+        life: 0.45,
+        maxLife: 0.45,
+        kind: 'arrive',
+      });
+    }
+    this.sound.play('warp');
+    this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
     this.emitState();
   }
 
@@ -686,7 +751,8 @@ export class GameEngine {
       }
     }
 
-    // Ensure valid warp targets for every player (3P/4P default: furthest-ahead alive ally)
+    // Ensure valid warp targets for every player (default: alive ally closest to the boss)
+    this.manualWarpTargetPlayers.clear();
     for (const p of this.players) {
       if (this.players.length <= 1) {
         p.warpTargetId = p.id;
@@ -696,6 +762,7 @@ export class GameEngine {
       }
     }
 
+    this.syncPlayerUpgrades();
     this.enemies.setPlayerCountScaling(this.players.length);
     this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
     this.emitState();
@@ -713,15 +780,21 @@ export class GameEngine {
   }
 
   public spreadPlayers(): void {
-    const spots = [240, 1780, 3300, 4800];
     this.input.spreadMode = true;
+    const isVert = this.stage.layout !== 'horizontal';
     for (let i = 0; i < this.players.length; i++) {
       const p = this.players[i];
-      p.x = spots[i] ?? 240 + i * 1500;
-      p.y = this.stage.floorY;
+      if (isVert) {
+        p.x = 260 + i * 240;
+        p.y = Math.max(800, Math.min(this.stage.height - 600, this.stage.spawnY + (this.stage.layout === 'descent' ? 1 : -1) * i * 900));
+      } else {
+        const span = Math.max(1800, this.stage.bossGateX - 500);
+        p.x = Math.round(240 + (span * i) / Math.max(1, this.players.length));
+        p.y = this.stage.floorY;
+      }
       p.vx = 0;
       p.vy = 0;
-      p.grounded = true;
+      p.grounded = !isVert;
     }
     this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
     this.emitState();
@@ -946,6 +1019,7 @@ export class GameEngine {
       pauseCursor: this.pauseCursor,
       pickups: this.pickups,
       activeMidBoss: this.getActiveMidBossHud(),
+      unlockedUpgrades: [...this.campaign.unlockedUpgrades],
     };
   }
 
@@ -975,24 +1049,53 @@ export class GameEngine {
   private spawnInitialStagePickups(): void {
     this.pickups = [];
     if (this.stage.layout === 'climb_elevator') {
-      this.spawnPickup('hp_small', 880, 2450, 0);
-      this.spawnPickup('hp_large', 440, 1560, 0);
-      this.spawnPickup('stock_up', 1120, 1340, 0);
-      this.spawnPickup('hp_small', 540, 690, 0);
+      this.spawnPickup('hp_small', 880, 13400, 0);
+      this.spawnPickup('hp_large', 460, 11200, 0);
+      this.spawnPickup('stock_up', 1120, 9600, 0);
+      this.spawnPickup('hp_large', 440, 7700, 0);
+      this.spawnPickup('hp_small', 980, 5200, 0);
+      this.spawnPickup('stock_up', 480, 3400, 0);
+      this.spawnPickup('hp_large', 540, 1400, 0);
       return;
     }
     if (this.stage.layout === 'descent') {
-      this.spawnPickup('hp_small', 1020, 510, 0);
-      this.spawnPickup('hp_large', 480, 1290, 0);
-      this.spawnPickup('stock_up', 1040, 1540, 0);
-      this.spawnPickup('hp_small', 980, 2090, 0);
+      this.spawnPickup('hp_small', 1020, 1600, 0);
+      this.spawnPickup('hp_large', 480, 3800, 0);
+      this.spawnPickup('stock_up', 1040, 5900, 0);
+      this.spawnPickup('hp_large', 480, 7400, 0);
+      this.spawnPickup('hp_small', 980, 9600, 0);
+      this.spawnPickup('stock_up', 480, 11400, 0);
+      this.spawnPickup('hp_large', 980, 13200, 0);
       return;
     }
     const f = this.stage.floorY;
-    this.spawnPickup('hp_small', 1520, f - 24, 0);
-    this.spawnPickup('hp_large', 2680, f - 24, 0);
-    this.spawnPickup('stock_up', 3560, f - 168, 0);
-    this.spawnPickup('hp_large', 4940, f - 24, 0);
+    const zones = this.stage.zones;
+    if (zones.length === 0) {
+      this.spawnPickup('hp_small', 1520, f - 24, 0);
+      this.spawnPickup('hp_large', 2680, f - 24, 0);
+      this.spawnPickup('hp_large', 4940, f - 24, 0);
+      return;
+    }
+    for (const zone of zones) {
+      const dx = zone.startPos;
+      if (zone.archetype === 'midboss_colosseum') {
+        this.spawnPickup('hp_large', dx + 2360, f - 24, 0);
+        this.spawnPickup('stock_up', dx + 3200, f - 196, 0);
+      } else if (zone.archetype === 'vertical_spire') {
+        this.spawnPickup('hp_large', dx + 2640, f - 458, 0);
+        this.spawnPickup('stock_up', dx + 3820, f - 448, 0);
+      } else if (zone.archetype === 'skyway_express') {
+        this.spawnPickup('hp_large', dx + 2860, f - 308, 0);
+        this.spawnPickup('hp_small', dx + 4220, f - 168, 0);
+      } else if (zone.archetype === 'stepped_canyon') {
+        this.spawnPickup('hp_large', dx + 3120, f - 244, 0);
+      } else if (zone.archetype === 'final_approach') {
+        this.spawnPickup('hp_large', dx + 5320, f - 24, 0);
+      } else {
+        this.spawnPickup('hp_small', dx + 1520, f - 24, 0);
+        this.spawnPickup('hp_large', dx + 3560, f - 24, 0);
+      }
+    }
   }
 
   private updatePickups(dt: number): void {
@@ -1099,7 +1202,7 @@ export class GameEngine {
 
     // Quick boss test & pause shortcuts during active gameplay
     if (this.phase === 'playing') {
-      if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (e.code === 'Escape' || e.code === 'KeyP' || e.code === 'NumpadAdd' || e.key === '+') {
         e.preventDefault();
         this.togglePause();
         return;
@@ -1580,6 +1683,8 @@ export class GameEngine {
     // Pause toggle from Switch Pro (+) / Xbox Menu / PS Options during gameplay
     if (this.phase === 'playing' && !this.story.isCutsceneActive() && this.input.pollPausePressed()) {
       this.togglePause();
+      this.input.endFrame();
+      return;
     }
 
     if (this.phase === 'playing' && this.paused) {
@@ -1605,6 +1710,41 @@ export class GameEngine {
       return;
     }
 
+    // Update Area Transition Banner & detect lead player entering a new Act/Zone
+    if (this.areaBanner) {
+      this.areaBanner.timer -= dt;
+      if (this.areaBanner.timer <= 0) {
+        this.areaBanner = null;
+      }
+    }
+    if (!this.bossLocked && this.stage.zones.length > 1) {
+      const alive = this.players.filter((p) => !p.downed);
+      const group = alive.length > 0 ? alive : this.players;
+      if (group.length > 0) {
+        let lead = group[0];
+        for (let i = 1; i < group.length; i++) {
+          const p = group[i];
+          if (this.stage.layout === 'climb_elevator' ? p.y < lead.y : this.stage.layout === 'descent' ? p.y > lead.y : p.x > lead.x) {
+            lead = p;
+          }
+        }
+        const z = this.stage.getZoneAt(lead.x, lead.y);
+        if (z && z.index !== this.currentZoneIndex) {
+          this.currentZoneIndex = z.index;
+          const cfg = getStageConfig(this.currentStageId);
+          this.areaBanner = {
+            code: z.code,
+            name: z.name,
+            subtitle: z.subtitle,
+            accentColor: z.archetype === 'midboss_colosseum' || z.archetype === 'vert_atrium' ? '#ff4a70' : cfg.theme.accentColor,
+            timer: 2.8,
+            maxTimer: 2.8,
+          };
+          this.sound.play('uiMove');
+        }
+      }
+    }
+
     // Live mid-stage radio comms triggers (non-blocking, normalized 0..1 progress)
     this.story.checkStageTriggers(this.currentStageId, this.stage.getProgressRatio(this.players));
 
@@ -1620,6 +1760,12 @@ export class GameEngine {
 
     // Update each player independently (flat architecture, no 1P special casing)
     for (const p of this.players) {
+      if (this.players.length > 1 && !this.manualWarpTargetPlayers.has(p.id)) {
+        const closestToBoss = this.findFurthestAliveAlly(p);
+        if (closestToBoss) {
+          p.warpTargetId = closestToBoss.id;
+        }
+      }
       const snap = this.input.pollPlayer(p.id, p, this.players, dt);
 
       if (!p.downed && snap.targetSwitchPressed && this.players.length > 1) {
@@ -1775,6 +1921,9 @@ export class GameEngine {
 
     // Update HP / 1UP pickups
     this.updatePickups(dt);
+
+    // Secret room hint & Upgrade Capsule trigger
+    this.updateSecretRoom();
 
     // Update union-AI enemies & boss gate auto-merge
     const activeRects = this.camera.getActiveCameraRects();
@@ -1952,7 +2101,28 @@ export class GameEngine {
   private findFurthestAliveAlly(player: Player): Player | null {
     const candidates = this.players.filter((other) => other.id !== player.id && !other.downed);
     if (candidates.length === 0) return null;
-    candidates.sort((a, b) => b.x - a.x);
+
+    // Target live boss position when alive, otherwise stage boss arena position
+    const boss = this.enemies.boss;
+    const bossX =
+      boss && !boss.dead
+        ? boss.x
+        : this.stage.layout === 'horizontal'
+          ? this.stage.bossArenaStartX + 560
+          : 1180;
+    const bossY = boss && !boss.dead ? boss.y : this.stage.bossFloorY;
+
+    const score = (p: Player): number => {
+      if (this.stage.layout === 'climb_elevator') {
+        return Math.max(0, p.y - bossY) + Math.abs(p.x - bossX) * 0.05;
+      }
+      if (this.stage.layout === 'descent') {
+        return Math.max(0, bossY - p.y) + Math.abs(p.x - bossX) * 0.05;
+      }
+      return Math.max(0, bossX - p.x) + Math.hypot(p.x - bossX, p.y - bossY) * 0.1;
+    };
+
+    candidates.sort((a, b) => score(a) - score(b));
     return candidates[0];
   }
 
@@ -1964,6 +2134,7 @@ export class GameEngine {
       const candidate = this.players[next];
       if (candidate && candidate.id !== player.id && !candidate.downed) {
         player.warpTargetId = candidate.id;
+        this.manualWarpTargetPlayers.add(player.id);
         return;
       }
       next = (next + 1) % count;
@@ -1978,19 +2149,22 @@ export class GameEngine {
       return candidates[0];
     }
 
-    const explicit = candidates.find((c) => c.id === player.warpTargetId);
-    if (explicit) return explicit;
-
-    // Default: furthest leading alive ally
-    const furthest = this.findFurthestAliveAlly(player);
-    if (furthest) {
-      player.warpTargetId = furthest.id;
+    if (this.manualWarpTargetPlayers.has(player.id)) {
+      const explicit = candidates.find((c) => c.id === player.warpTargetId);
+      if (explicit) return explicit;
     }
-    return furthest;
+
+    // Default: alive ally closest to the boss
+    const closest = this.findFurthestAliveAlly(player);
+    if (closest) {
+      player.warpTargetId = closest.id;
+    }
+    return closest;
   }
 
   private performWarp(src: Player, dst: Player, ignoreCooldown: boolean): void {
     if (!ignoreCooldown && src.warpCooldown > 0) return;
+    this.manualWarpTargetPlayers.delete(src.id);
 
     this.warpEffects.push({
       x: src.x,
@@ -2067,6 +2241,10 @@ export class GameEngine {
         bgmEnabled: this.bgm.isEnabled(),
         voiceEnabled: this.narration.isEnabled(),
         sfxEnabled: !this.sound.isMuted(),
+        unlockedUpgrades: [...this.campaign.unlockedUpgrades],
+        areaBanner: this.areaBanner,
+        currentZoneIndex: this.currentZoneIndex,
+        stageProgress: this.stage.getProgressRatio(this.players),
       },
       this.combat.getRenderData(),
       this.enemies.enemies,
@@ -2107,8 +2285,85 @@ export class GameEngine {
       toggleBgm: () => this.toggleBgm(),
       toggleVoice: () => this.toggleVoice(),
       togglePause: () => this.togglePause(),
+      warpToSecretRoom: () => this.warpToSecretRoom(),
       getState: () => this.getState(),
     };
     window.__GAME__ = handle;
+  }
+
+  private updateSecretRoom(): void {
+    const sr = this.stage.secretRoom;
+    if (!sr) return;
+
+    // 1. Subtle proximity radio hint when approaching hidden access point
+    if (!this.secretHintFired) {
+      const nearHint = this.players.some(
+        (p) => !p.downed && Math.hypot(p.x - sr.hintX, p.y - sr.hintY) <= 340,
+      );
+      if (nearHint) {
+        this.secretHintFired = true;
+        this.story.showRadio(
+          {
+            speaker: 'hq',
+            speakerName: 'SCANNER // HINT',
+            text: sr.radioHint,
+            accentColor: UPGRADE_CATALOG[sr.upgradeId].color,
+          },
+          5.2,
+        );
+      }
+    }
+
+    // 2. Capsule interaction: touch to unlock permanent upgrade event (or full heal if already unlocked)
+    if (this.secretRoomVisitedThisRun) return;
+    const touched = this.players.find(
+      (p) => !p.downed && Math.hypot(p.x - sr.capsuleX, p.y - 26 - (sr.capsuleY - 36)) <= 58,
+    );
+    if (!touched) return;
+
+    this.secretRoomVisitedThisRun = true;
+    const spec = UPGRADE_CATALOG[sr.upgradeId];
+    const newlyUnlocked = this.campaign.unlockUpgrade(sr.upgradeId);
+    this.syncPlayerUpgrades();
+
+    // Full squad heal & revive bonus + flashy celebration ring
+    for (const p of this.players) {
+      if (p.downed) p.revive();
+      if (newlyUnlocked && sr.upgradeId === 'overlink') {
+        p.addStock(1);
+      }
+      p.hp = p.maxHp;
+      p.invulnTimer = Math.max(p.invulnTimer, 1.5);
+    }
+    this.combat.spawnRing(sr.capsuleX, sr.capsuleY - 40, 140, spec.color, 0.8);
+    this.combat.spawnPopup(
+      sr.capsuleX,
+      sr.capsuleY - 96,
+      newlyUnlocked ? `UPGRADE: ${spec.name}!` : 'SQUAD FULL HEAL!',
+      spec.color,
+      1.3,
+      'warp',
+    );
+    this.sound.play(newlyUnlocked ? 'linkBurst' : 'revive');
+
+    if (newlyUnlocked) {
+      this.story.startCutscene(
+        this.story.getUpgradeEventDialogue(sr.upgradeId),
+        `UPGRADE EVENT // ${spec.name}`,
+        undefined,
+        true,
+      );
+    } else {
+      this.story.showRadio(
+        {
+          speaker: 'hq',
+          speakerName: 'Dr. KRONOS [BACKUP]',
+          text: `${spec.name}は既にインストール済みだ。全隊員のHPを完全回復した！`,
+          accentColor: spec.color,
+        },
+        4.2,
+      );
+    }
+    this.emitState();
   }
 }

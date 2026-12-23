@@ -23,12 +23,15 @@ import {
   PlayerState,
   RadioCommsState,
   RenderContextData,
+  SecretRoomSpec,
   StagePickup,
   StageId,
   StageLike,
   StageTheme,
   StorySpeaker,
   UpdraftZone,
+  UPGRADE_CATALOG,
+  UpgradeId,
   WarpEffect,
   WeaponBannerState,
   WeaponId,
@@ -643,6 +646,14 @@ export class Renderer {
       data.stageTheme,
     );
 
+    // Subtle per-zone atmosphere shift so each Act feels visually distinct at 60 FPS
+    const zoneIdx = data.currentZoneIndex ?? 0;
+    const activeZone = data.stage.zones?.[zoneIdx];
+    if (activeZone && activeZone.tintColor && activeZone.tintColor !== 'rgba(0, 0, 0, 0)') {
+      ctx.fillStyle = activeZone.tintColor;
+      ctx.fillRect(0, 0, vp.screen.w, vp.screen.h);
+    }
+
     // World-space transform with smooth zoom-out support (e.g. 0.5x = 1600x900)
     const scaleX = vp.screen.w / Math.max(1, vp.world.w);
     const scaleY = vp.screen.h / Math.max(1, vp.world.h);
@@ -650,18 +661,41 @@ export class Renderer {
     ctx.scale(scaleX, scaleY);
     ctx.translate(-vp.world.x, -vp.world.y);
 
-    this.renderStage(ctx, data.stage, vp.world.x, vp.world.w, data.time, data.bossLocked, data.stageTheme);
-    this.renderStageGimmicks(ctx, data.stage, vp.world.x, vp.world.w, data.time);
+    this.renderStage(
+      ctx,
+      data.stage,
+      vp.world.x,
+      vp.world.w,
+      data.time,
+      data.bossLocked,
+      data.stageTheme,
+      vp.world.y,
+      vp.world.h,
+    );
+    this.renderStageGimmicks(ctx, data.stage, vp.world.x, vp.world.w, data.time, vp.world.y, vp.world.h);
+    if (data.stage.secretRoom) {
+      this.renderSecretRoom(
+        ctx,
+        data.stage.secretRoom,
+        data.unlockedUpgrades ?? [],
+        data.time,
+        vp.world.x,
+        vp.world.w,
+        vp.world.y,
+        vp.world.h,
+      );
+    }
 
     // Depart warp pillars behind players
     for (const ef of data.warpEffects) {
       if (ef.kind === 'depart') this.renderWarpEffect(ctx, ef);
     }
 
-    // Enemies (Troopers, Drones, Boss Titan)
+    // Enemies (Troopers, Drones, Boss Titan) with X + Y viewport culling
     for (const enemy of enemies) {
       if (enemy.dead || enemy.hp <= 0) continue;
       if (enemy.x + enemy.width < vp.world.x - 100 || enemy.x - enemy.width > vp.world.x + vp.world.w + 100) continue;
+      if (enemy.y < vp.world.y - 120 || enemy.y - enemy.height > vp.world.y + vp.world.h + 120) continue;
       this.renderEnemy(ctx, enemy, data.time);
     }
 
@@ -672,7 +706,7 @@ export class Renderer {
 
     // HP & 1UP Stock pickups
     if (data.pickups && data.pickups.length > 0) {
-      this.renderStagePickups(ctx, data.pickups, data.time);
+      this.renderStagePickups(ctx, data.pickups, data.time, vp.world.x, vp.world.w, vp.world.y, vp.world.h);
     }
 
     // Link Burst glowing lines connecting participating players
@@ -2073,58 +2107,72 @@ export class Renderer {
     camX: number,
     viewW: number,
     time: number,
+    camY = 0,
+    viewH = stage.height,
   ): void {
+    const inY = (y: number, h: number, pad = 60): boolean =>
+      y + h >= camY - pad && y <= camY + viewH + pad;
+
     // 1. Updraft zones (rising wind / bubble / thermal ribbons)
     for (const u of stage.updrafts) {
       if (u.x + u.w < camX - 40 || u.x > camX + viewW + 40) continue;
+      if (!inY(u.y, u.h, 60)) continue;
       this.renderUpdraftZone(ctx, u, time);
     }
 
     // 2. Hazard pulses (warn telegraph or active lava/lightning/acid/solar)
     for (const hz of stage.hazards) {
       if (hz.x + hz.w < camX - 40 || hz.x > camX + viewW + 40) continue;
+      if (!inY(hz.y, hz.h, 60)) continue;
       this.renderHazardPulse(ctx, hz, time);
     }
 
     // 3. Moving platforms (armored deck + glowing underside thrusters)
     for (const mp of stage.movingPlatforms) {
       if (mp.x + mp.w < camX - 60 || mp.x > camX + viewW + 60) continue;
+      if (!inY(mp.y, mp.h, 80)) continue;
       this.renderMovingPlatform(ctx, mp, time);
     }
 
     // 4. Phase platforms (solid glowing holo-deck / flickering warning / faint dashed)
     for (const pp of stage.phasePlatforms) {
       if (pp.x + pp.w < camX - 60 || pp.x > camX + viewW + 60) continue;
+      if (!inY(pp.y, pp.h, 60)) continue;
       this.renderPhasePlatform(ctx, pp, time);
     }
 
     // 5. Boost pads (animated directional chevrons)
     for (const bp of stage.boostPads) {
       if (bp.x + bp.w < camX - 40 || bp.x > camX + viewW + 40) continue;
+      if (!inY(bp.y - 24, 36, 60)) continue;
       this.renderBoostPad(ctx, bp, time);
     }
 
     // 6. Conveyor belts (industrial scrolling belt track + rollers)
     for (const cb of stage.conveyors) {
       if (cb.x + cb.w < camX - 40 || cb.x > camX + viewW + 40) continue;
+      if (!inY(cb.y, cb.h, 60)) continue;
       this.renderConveyorBelt(ctx, cb, time);
     }
 
     // 7. Bounce pads (spring-coil launch pad)
     for (const pad of stage.bouncePads) {
       if (pad.x + pad.w < camX - 40 || pad.x > camX + viewW + 40) continue;
+      if (!inY(pad.y - 24, 36, 60)) continue;
       this.renderBouncePad(ctx, pad, time);
     }
 
     // 8. Crumble platforms (cracked deck / shaking dust / broken ghost)
     for (const cp of stage.crumblePlatforms) {
       if (cp.x + cp.w < camX - 50 || cp.x > camX + viewW + 50) continue;
+      if (!inY(cp.y, cp.h, 60)) continue;
       this.renderCrumblePlatform(ctx, cp, time);
     }
 
     // 9. Laser gates (emitter pylons + warn line / blazing beam)
     for (const lg of stage.laserGates) {
       if (lg.x + lg.w < camX - 40 || lg.x > camX + viewW + 40) continue;
+      if (!inY(lg.y, lg.h, 60)) continue;
       this.renderLaserGate(ctx, lg, time);
     }
   }
@@ -2788,6 +2836,8 @@ export class Renderer {
     time: number,
     bossLocked: boolean,
     theme?: StageTheme,
+    camY = 0,
+    viewH = stage.height,
   ): void {
     // Draw distant floor deck grid markers across walkable horizon
     ctx.save();
@@ -2803,9 +2853,10 @@ export class Renderer {
     }
     ctx.restore();
 
-    // Platforms
+    // Platforms (X + Y culling keeps 40,000px & 14,800px stages locked at 60 FPS)
     for (const plat of stage.platforms) {
       if (plat.x + plat.w < camX - 60 || plat.x > camX + viewW + 60) continue;
+      if (plat.y + plat.h < camY - 80 || plat.y > camY + viewH + 80) continue;
       this.renderPlatform(ctx, plat, stage.floorY, theme, stage.icePlatforms);
     }
 
@@ -2983,8 +3034,18 @@ export class Renderer {
     ctx.restore();
   }
 
-  private renderStagePickups(ctx: CanvasRenderingContext2D, pickups: StagePickup[], time: number): void {
+  private renderStagePickups(
+    ctx: CanvasRenderingContext2D,
+    pickups: StagePickup[],
+    time: number,
+    camX = -99999,
+    viewW = 999999,
+    camY = -99999,
+    viewH = 999999,
+  ): void {
     for (const pk of pickups) {
+      if (pk.x < camX - 60 || pk.x > camX + viewW + 60) continue;
+      if (pk.y < camY - 60 || pk.y > camY + viewH + 60) continue;
       const bob = Math.sin(time * 5 + pk.id) * 4;
       const x = pk.x;
       const y = pk.y + bob;
@@ -3029,7 +3090,7 @@ export class Renderer {
     const bw = 340;
     const bh = 12;
     const bx = (LOGICAL_W - bw) * 0.5;
-    const by = 58;
+    const by = LOGICAL_H - 52;
     ctx.save();
     ctx.fillStyle = 'rgba(10, 6, 20, 0.86)';
     this.roundRect(ctx, bx - 6, by - 16, bw + 12, bh + 22, 6);
@@ -3121,7 +3182,157 @@ export class Renderer {
 
     ctx.font = '10px "Consolas", "Courier New", monospace';
     ctx.fillStyle = '#8aa8c8';
-    ctx.fillText('↑↓:選択  Enter/B:決定  Esc/P/+:再開', LOGICAL_W * 0.5, my + mh - 12);
+    ctx.fillText('↑↓:選択  Enter/A:決定  Esc/P/+:再開', LOGICAL_W * 0.5, my + mh - 12);
+    ctx.restore();
+  }
+
+  private renderSecretRoom(
+    ctx: CanvasRenderingContext2D,
+    sr: SecretRoomSpec,
+    unlockedUpgrades: UpgradeId[],
+    time: number,
+    camX: number,
+    viewW: number,
+    camY: number,
+    viewH: number,
+  ): void {
+    const spec = UPGRADE_CATALOG[sr.upgradeId];
+    const claimed = unlockedUpgrades.includes(sr.upgradeId);
+    const pulse = 0.6 + 0.4 * Math.sin(time * 4.5);
+
+    // 1. Subtle Holographic Hint Marker near secret entrance
+    if (
+      sr.hintX >= camX - 120 &&
+      sr.hintX <= camX + viewW + 120 &&
+      sr.hintY >= camY - 120 &&
+      sr.hintY <= camY + viewH + 120
+    ) {
+      ctx.save();
+      const bob = Math.sin(time * 5) * 5;
+      const hx = sr.hintX + (sr.hintDirection === 'left' ? -bob * 0.6 : sr.hintDirection === 'up-right' ? bob * 0.4 : 0);
+      const hy = sr.hintY + (sr.hintDirection === 'left' ? 0 : -Math.abs(bob));
+
+      const halo = ctx.createRadialGradient(hx, hy, 2, hx, hy, 34);
+      halo.addColorStop(0, `${spec.color}44`);
+      halo.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 34, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `${spec.color}${claimed ? '66' : 'cc'}`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 12 + pulse * 3, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = claimed ? '#ffd838' : '#ffffff';
+      ctx.fillText(claimed ? '★' : '?', hx, hy + 0.5);
+
+      ctx.font = 'bold 8.5px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = `${spec.color}`;
+      ctx.fillText(sr.hintLabel, hx, hy - 20);
+      ctx.restore();
+    }
+
+    // 2. Sanctuary Chamber Arch + Mega Man X-style Upgrade Capsule
+    const r = sr.roomRect;
+    if (r.x + r.w < camX - 100 || r.x > camX + viewW + 100 || r.y + r.h < camY - 100 || r.y > camY + viewH + 100) {
+      return;
+    }
+
+    ctx.save();
+    // Glowing sanctuary interior backdrop
+    const bg = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+    bg.addColorStop(0, 'rgba(4, 14, 30, 0.88)');
+    bg.addColorStop(1, 'rgba(8, 28, 52, 0.94)');
+    ctx.fillStyle = bg;
+    this.roundRect(ctx, r.x, r.y, r.w, r.h, 12);
+    ctx.fill();
+
+    ctx.strokeStyle = `${spec.color}99`;
+    ctx.lineWidth = 2.2;
+    this.roundRect(ctx, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 12);
+    ctx.stroke();
+
+    // Subtle interior energy scanlines
+    ctx.fillStyle = `${spec.color}14`;
+    for (let sx = r.x + 28; sx < r.x + r.w - 24; sx += 44) {
+      ctx.fillRect(sx, r.y + 12, 3, r.h - 24);
+    }
+
+    // Header plate inside secret room
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 10px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = spec.color;
+    ctx.fillText(`// SECRET SANCTUARY : ${spec.name} //`, r.x + r.w * 0.5, r.y + 18);
+
+    // Capsule Pedestal & Glass Tube
+    const cx = sr.capsuleX;
+    const cy = sr.capsuleY;
+    const capH = 74;
+    const capW = 46;
+
+    // Back aura
+    const aura = ctx.createRadialGradient(cx, cy - capH * 0.55, 6, cx, cy - capH * 0.55, 66);
+    aura.addColorStop(0, `${spec.color}${claimed ? '33' : '88'}`);
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy - capH * 0.55, 66, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pedestal base
+    ctx.fillStyle = '#1b2b42';
+    this.roundRect(ctx, cx - 34, cy - 12, 68, 12, 3);
+    ctx.fill();
+    ctx.strokeStyle = spec.color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Capsule dome
+    const tubeGrad = ctx.createLinearGradient(cx - capW * 0.5, cy - capH, cx + capW * 0.5, cy - 12);
+    tubeGrad.addColorStop(0, 'rgba(200, 245, 255, 0.25)');
+    tubeGrad.addColorStop(0.5, `${spec.color}${claimed ? '18' : '44'}`);
+    tubeGrad.addColorStop(1, 'rgba(10, 24, 42, 0.45)');
+    ctx.fillStyle = tubeGrad;
+    this.roundRect(ctx, cx - capW * 0.5, cy - capH, capW, capH - 12, 22);
+    ctx.fill();
+    ctx.strokeStyle = spec.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Top cap
+    ctx.fillStyle = '#20324c';
+    this.roundRect(ctx, cx - 26, cy - capH - 6, 52, 10, 4);
+    ctx.fill();
+    ctx.strokeStyle = spec.color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Floating energy core inside capsule
+    const coreBob = Math.sin(time * 4.2) * 3.5;
+    ctx.fillStyle = claimed ? '#ffd83888' : spec.color;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 44 + coreBob, claimed ? 7 : 10 + pulse * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx, cy - 44 + coreBob, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Label below/above core
+    ctx.font = '900 10px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = claimed ? '#ffd838' : '#eaf8ff';
+    ctx.fillText(spec.shortCode, cx, cy - 22);
+
+    ctx.font = 'bold 9.5px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = claimed ? '#10ffb0' : spec.color;
+    ctx.fillText(claimed ? 'INSTALLED ✓' : 'TOUCH TO UPGRADE', cx, cy - capH - 16);
     ctx.restore();
   }
 
@@ -5454,9 +5665,24 @@ export class Renderer {
     ctx.fillStyle = '#00f0ff';
     ctx.fillText('TACTICAL OPERATION MAP  //  WASD / ARROWS / CLICK', 28, 56);
 
-    // Nodes Cleared Counter badge
-    const cntW = 200;
+    // Nodes Cleared Counter badge + Upgrades Counter chip
+    const cntW = 190;
     const cntX = 772 - cntW;
+    const upCount = (data.unlockedUpgrades ?? []).length;
+    const upW = 122;
+    const upX = cntX - upW - 10;
+    ctx.fillStyle = 'rgba(6, 20, 40, 0.86)';
+    this.roundRect(ctx, upX, 20, upW, 38, 7);
+    ctx.fill();
+    ctx.strokeStyle = upCount === 4 ? '#ffd838' : 'rgba(56, 232, 255, 0.55)';
+    ctx.lineWidth = 1.4;
+    this.roundRect(ctx, upX + 0.5, 20.5, upW - 1, 37, 7);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 11px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = upCount === 4 ? '#ffd838' : '#7ef8ff';
+    ctx.fillText(`UPGRADES: ${upCount}/4`, upX + upW * 0.5, 39);
+
     ctx.fillStyle = data.finalUnlocked ? 'rgba(48, 12, 32, 0.88)' : 'rgba(6, 18, 38, 0.86)';
     this.roundRect(ctx, cntX, 20, cntW, 38, 7);
     ctx.fill();
@@ -5654,6 +5880,26 @@ export class Renderer {
         ctx.fillText('CLEAR ★', x + w - 33, y + 15);
       }
 
+      // Subtle Secret Upgrade Room corner indicator (? = unfound, ★ = claimed)
+      if (cfg.secretUpgradeId) {
+        const claimed = (data.unlockedUpgrades ?? []).includes(cfg.secretUpgradeId);
+        const upSpec = UPGRADE_CATALOG[cfg.secretUpgradeId];
+        const ix = x + w - 20;
+        const iy = y + 52;
+        ctx.fillStyle = claimed ? 'rgba(18, 42, 32, 0.92)' : 'rgba(10, 24, 48, 0.9)';
+        ctx.beginPath();
+        ctx.arc(ix, iy, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = claimed ? '#ffd838' : upSpec.color;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 9px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = claimed ? '#ffd838' : upSpec.color;
+        ctx.fillText(claimed ? '★' : '?', ix, iy + 0.5);
+      }
+
       ctx.restore();
     }
 
@@ -5782,7 +6028,18 @@ export class Renderer {
         const wk = BOSS_WEAPONS[selectedCfg.weaknessWeapon];
         ctx.font = 'bold 9.5px "Consolas", "Courier New", monospace';
         ctx.fillStyle = wk.color;
-        ctx.fillText(`WEAKNESS: ${wk.name}`, dx + 14, dy + 275);
+        ctx.fillText(`WEAKNESS: ${wk.name}`, dx + 14, dy + 271);
+      }
+      if (selectedCfg.secretUpgradeId) {
+        const up = UPGRADE_CATALOG[selectedCfg.secretUpgradeId];
+        const claimed = (data.unlockedUpgrades ?? []).includes(selectedCfg.secretUpgradeId);
+        ctx.font = 'bold 8.5px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = claimed ? '#ffd838' : up.color;
+        ctx.fillText(
+          claimed ? `★ CAPSULE INSTALLED: ${up.shortCode}` : `? SCAN: HIDDEN CAPSULE SIGNAL`,
+          dx + 14,
+          dy + 286,
+        );
       }
     } else {
       ctx.font = '10px "Segoe UI", system-ui, sans-serif';
@@ -8654,6 +8911,156 @@ export class Renderer {
     ctx.textAlign = 'right';
     ctx.fillStyle = data.fps >= 55 ? '#10ffb0' : '#ffb820';
     ctx.fillText(`${Math.round(data.fps)} FPS`, px + pillW - 10, py + pillH * 0.5);
+
+    // Compact permanent upgrade badges under top-right telemetry pill
+    const unlockedUps = data.unlockedUpgrades ?? [];
+    if (unlockedUps.length > 0) {
+      const bw = 34;
+      const bh = 15;
+      const gap = 4;
+      const totalW = unlockedUps.length * bw + (unlockedUps.length - 1) * gap;
+      const bx0 = LOGICAL_W - 12 - totalW;
+      const by0 = py + pillH + 5;
+      for (let i = 0; i < unlockedUps.length; i++) {
+        const spec = UPGRADE_CATALOG[unlockedUps[i]];
+        const bx = bx0 + i * (bw + gap);
+        ctx.fillStyle = 'rgba(6, 16, 34, 0.88)';
+        this.roundRect(ctx, bx, by0, bw, bh, 3);
+        ctx.fill();
+        ctx.strokeStyle = spec.color;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 8.5px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = spec.color;
+        ctx.fillText(spec.shortCode, bx + bw * 0.5, by0 + bh * 0.5 + 0.5);
+      }
+    }
+
+    // 2.2 Live Stage Progress Bar (shows current Act, zone ticks, Mid-Boss ◆, Boss ☠, and live player dots)
+    if (data.stage.zones.length > 1 && !data.bossLocked && !data.bossGateTriggered) {
+      const zones = data.stage.zones;
+      const curIdx = Math.max(0, Math.min(zones.length - 1, data.currentZoneIndex ?? 0));
+      const curZone = zones[curIdx];
+      const prog = Math.max(0, Math.min(1, data.stageProgress ?? 0));
+
+      const compact = isSplit || data.players.length >= 3;
+      const barW = compact ? 250 : 284;
+      const barH = 26;
+      const bx = compact ? (LOGICAL_W - barW) * 0.5 : 316;
+      const by = compact ? LOGICAL_H - 58 : 10;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 14, 30, 0.82)';
+      this.roundRect(ctx, bx, by, barW, barH, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+      ctx.lineWidth = 1;
+      this.roundRect(ctx, bx + 0.5, by + 0.5, barW - 1, barH - 1, 6);
+      ctx.stroke();
+
+      ctx.font = 'bold 8.5px "Consolas", "Courier New", monospace';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#8ef8ff';
+      ctx.fillText(`${curZone.code} // ${curZone.name}`, bx + 8, by + 4);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffd860';
+      ctx.fillText(`${Math.round(prog * 100)}%`, bx + barW - 8, by + 4);
+
+      const trackX = bx + 8;
+      const trackY = by + 17;
+      const trackW = barW - 20;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      this.roundRect(ctx, trackX, trackY, trackW, 4, 2);
+      ctx.fill();
+
+      ctx.fillStyle = data.stageTheme.accentColor;
+      this.roundRect(ctx, trackX, trackY, Math.max(3, trackW * prog), 4, 2);
+      ctx.fill();
+
+      // Zone ticks & Mid-Boss diamond marker
+      for (let i = 1; i < zones.length; i++) {
+        const tx = trackX + (trackW * i) / zones.length;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.fillRect(tx, trackY - 2, 1, 8);
+      }
+      const midIdx = zones.findIndex((z) => z.archetype === 'midboss_colosseum' || z.archetype === 'vert_atrium');
+      if (midIdx >= 0) {
+        const mx = trackX + (trackW * (midIdx + 0.5)) / zones.length;
+        ctx.fillStyle = '#ff4a70';
+        ctx.beginPath();
+        ctx.moveTo(mx, trackY - 3);
+        ctx.lineTo(mx + 3.5, trackY + 2);
+        ctx.lineTo(mx, trackY + 7);
+        ctx.lineTo(mx - 3.5, trackY + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Boss skull dot on right end
+      ctx.fillStyle = '#ff2868';
+      ctx.beginPath();
+      ctx.arc(trackX + trackW + 4, trackY + 2, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Live player dots
+      for (const p of data.players) {
+        const pr =
+          data.stage.layout === 'climb_elevator'
+            ? (data.stage.spawnY - p.y) / Math.max(1, data.stage.spawnY - data.stage.bossGateY)
+            : data.stage.layout === 'descent'
+              ? (p.y - data.stage.spawnY) / Math.max(1, data.stage.bossGateY - data.stage.spawnY)
+              : p.x / Math.max(1, data.stage.bossGateX);
+        const pxDot = trackX + trackW * Math.max(0, Math.min(1, pr));
+        ctx.fillStyle = p.accentColor;
+        ctx.beginPath();
+        ctx.arc(pxDot, trackY + 2, p.downed ? 2.2 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#040a18';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2.3 Crisp non-blocking Area Transition Banner when entering a new Act/Zone
+    if (data.areaBanner && !data.activeDialogue) {
+      const ab = data.areaBanner;
+      const elapsed = ab.maxTimer - ab.timer;
+      const alpha = elapsed < 0.25 ? elapsed / 0.25 : ab.timer < 0.4 ? ab.timer / 0.4 : 1;
+      const slide = elapsed < 0.25 ? (1 - elapsed / 0.25) * 32 : 0;
+      const bw = 276;
+      const bh = 46;
+      const bx = (LOGICAL_W - bw) * 0.5 + slide;
+      const by = 92;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      ctx.fillStyle = 'rgba(4, 12, 28, 0.88)';
+      this.roundRect(ctx, bx, by, bw, bh, 7);
+      ctx.fill();
+      ctx.fillStyle = ab.accentColor;
+      this.roundRect(ctx, bx, by, 5, bh, 2);
+      ctx.fill();
+      ctx.strokeStyle = `${ab.accentColor}cc`;
+      ctx.lineWidth = 1.4;
+      this.roundRect(ctx, bx + 0.5, by + 0.5, bw - 1, bh - 1, 7);
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.font = 'bold 9.5px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = ab.accentColor;
+      ctx.fillText(ab.code, bx + bw * 0.5, by + 6);
+      ctx.font = '900 14px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(ab.name, bx + bw * 0.5, by + 17);
+      ctx.font = 'bold 9px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = '#b8e0f8';
+      ctx.fillText(ab.subtitle, bx + bw * 0.5, by + 33);
+      ctx.restore();
+    }
 
     // 2.5 Boss HP bar across bottom when boss is active & engaged
     const boss = enemies.find((e) => e.kind === 'boss' && !e.dead && e.hp > 0);

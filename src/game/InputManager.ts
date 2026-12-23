@@ -274,6 +274,10 @@ export class InputManager {
         pressed = true;
       }
       prev.pause = dec.pause;
+      if (dec.pause) {
+        // Prevent the same '+' press (buttons[9]) from firing menu confirm on the same/next frame
+        prev.confirm = true;
+      }
     }
     return pressed;
   }
@@ -310,6 +314,7 @@ export class InputManager {
       prev.down = downNow;
       prev.confirm = dec.confirm;
       prev.cancel = dec.cancel;
+      prev.pause = dec.pause;
       prev.any = dec.any;
       prev.jump = dec.jump;
       prev.attack = dec.attack;

@@ -1,6 +1,13 @@
 import { STAGE_CATALOG } from './StagesCatalog';
-import { ActiveDialogueState, DialogueLine, RadioCommsState, StageId } from './types';
+import { ActiveDialogueState, DialogueLine, RadioCommsState, StageId, UPGRADE_CATALOG, UpgradeId } from './types';
 import { BOSS_WEAPONS } from './Weapons';
+
+const KRONOS = (text: string): DialogueLine => ({
+  speaker: 'hq',
+  speakerName: 'Dr. KRONOS [HOLOGRAM]',
+  text,
+  accentColor: '#ffe066',
+});
 
 const HQ = (text: string): DialogueLine => ({
   speaker: 'hq',
@@ -304,6 +311,44 @@ export class StorySystem {
       NAR('夜明けの光が、蘇ったネオアルカディアを優しく照らし出す。'),
       NAR('――ありがとう、CHROME VANGUARD。人類の明日を、再び繋いでくれて。'),
     ];
+  }
+
+  getUpgradeEventDialogue(upgradeId: UpgradeId): DialogueLine[] {
+    const spec = UPGRADE_CATALOG[upgradeId];
+    switch (upgradeId) {
+      case 'armor':
+        return [
+          NAR(`隠し区画の封印が解かれ、青白い光のカプセルが起動する――。`),
+          KRONOS('よくこの隠しカプセルを見つけたな、CHROME VANGUARDよ。私は設計者Dr.クロノスだ。'),
+          KRONOS(`お前たちの装甲データを書き換えよう。【${spec.name}】――${spec.summary}を永久付与する！`),
+          AXEL('体が鉄壁みたいに軽くなったぜ！これなら溶鉱炉の直撃も耐えられそうだ！'),
+          HQ(`全隊員のアーマー更新完了！${spec.jpName}が永続的に有効化されました！`),
+        ];
+      case 'booster':
+        return [
+          NAR(`高電圧ノイズの向こうから、黄金に輝く強化カプセルが現れる――。`),
+          KRONOS('見事だ。雷雲の死角に隠した機動ユニット【HYPER BOOSTER】を託そう。'),
+          KRONOS(`全隊員の脚部スラスターを解放する。【${spec.name}】――${spec.summary}！`),
+          IRIS('うわあっ、空中ダッシュも二段ジャンプもみんな使えるようになったよ！最高っ！'),
+          HQ(`全隊員の機動システム更新完了！${spec.jpName}が永続的に有効化されました！`),
+        ];
+      case 'amplifier':
+        return [
+          NAR(`低重力の静寂の中、紫電を帯びた旧世代カプセルがホログラムを投影する――。`),
+          KRONOS('ここまで辿り着くとは予想以上だ。これは出力制御の封印を解く【PLASMA AMPLIFIER】だ。'),
+          KRONOS(`お前たちの武器と絆の波を増幅しよう。${spec.summary}――オメガを討つ力となれ！`),
+          RAY('刃から溢れる光が桁違いだ……チャージの溜まりも一気に速くなったぞ！'),
+          HQ(`全隊員の攻撃出力更新完了！${spec.jpName}が永続的に有効化されました！`),
+        ];
+      case 'overlink':
+        return [
+          NAR(`電脳ノイズが裂け、エメラルドに脈動するリアクターカプセルが姿を現した――。`),
+          KRONOS('最後の隠しモジュールへようこそ。これは部隊そのものを結ぶ【OVERLINK REACTOR】だ。'),
+          KRONOS(`${spec.summary}――離れて戦っても、常に一つに繋がる真のVANGUARDへ進化せよ。`),
+          RAY('ワープも連携も別次元だ……！よし、これでオメガの心臓部を撃ち抜ける！'),
+          HQ(`全隊員のリンクシステム更新完了！${spec.jpName}が永続的に有効化されました！`),
+        ];
+    }
   }
 
   // ---------- Runtime Controller ----------

@@ -3,6 +3,7 @@ import {
   CameraViewport,
   LOGICAL_H,
   LOGICAL_W,
+  MIN_CAMERA_ZOOM,
   PLAYER_ACCENT_COLORS,
   PlayerState,
   Rect,
@@ -159,11 +160,11 @@ export class CameraSystem {
 
     this.layout = this.splitT <= 0 ? 'single' : this.splitLayout;
 
-    // 2. Smooth 2x zoom-out before split
+    // 2. Smooth 3x zoom-out (1.5x wider than 2x) before split
     const targetZoom =
       players.length <= 1 || bossLocked
         ? 1.0
-        : clamp(Math.min(LOGICAL_W / (bboxW + 240), LOGICAL_H / (bboxH + 150)), 0.5, 1.0);
+        : clamp(Math.min(LOGICAL_W / (bboxW + 360), LOGICAL_H / (bboxH + 225)), MIN_CAMERA_ZOOM, 1.0);
     if (!this.initialized) {
       this.zoom = targetZoom;
     } else {
@@ -224,7 +225,7 @@ export class CameraSystem {
       dy = H - H * 0.5 * e;
     }
     const finalSlotH = this.splitLayout === 'split-v' ? H : H * 0.5;
-    const worldSlotH = finalSlotH / Math.max(0.5, this.zoom);
+    const worldSlotH = finalSlotH / Math.max(MIN_CAMERA_ZOOM, this.zoom);
 
     // Update per-player cameras (centers) every frame so a split always starts primed
     for (const p of players) {
@@ -266,7 +267,7 @@ export class CameraSystem {
       vps.push(this.buildPlayerViewport(p, r, stage, bossLocked, e, mergedCX, mergedCY));
     };
 
-    const ordered = this.resolveSpatialOrder(players, this.splitLayout, bboxH);
+    const ordered = this.resolveSpatialOrder(players, this.splitLayout);
     if (this.splitLayout === 'split-h') {
       add(ordered[0], TL);
       add(ordered[1], BL);
@@ -306,7 +307,6 @@ export class CameraSystem {
   private resolveSpatialOrder(
     players: PlayerState[],
     layout: CameraLayout,
-    bboxH: number,
   ): PlayerState[] {
     const byId = new Map<number, PlayerState>();
     for (const p of players) byId.set(p.id, p);
@@ -347,45 +347,9 @@ export class CameraSystem {
           dy > HYST_Y ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y,
         );
       }
-    } else if (layout === 'quad' && players.length === 3) {
-      const computeQuad3 = (): PlayerState[] => {
-        if (bboxH > 120) {
-          const byY = [...players].sort((a, b) => a.y - b.y || a.x - b.x);
-          const low = byY[2];
-          const upper = [byY[0], byY[1]].sort((a, b) => a.x - b.x || a.id - b.id);
-          return [upper[0], upper[1], low];
-        }
-        const byX = [...players].sort((a, b) => a.x - b.x || a.id - b.id);
-        return [byX[0], byX[2], byX[1]];
-      };
-      if (activeSplit) {
-        const [tl, tr, bl] = prevPlayers;
-        const crossed =
-          tr.x < tl.x - HYST_X ||
-          (bboxH > 120 && (bl.y < tl.y - HYST_Y || bl.y < tr.y - HYST_Y));
-        next = crossed ? computeQuad3() : prevPlayers;
-      } else {
-        next = computeQuad3();
-      }
-    } else if (layout === 'quad' && players.length >= 4) {
-      const computeQuad4 = (): PlayerState[] => {
-        const byX = [...players].sort((a, b) => a.x - b.x || a.id - b.id);
-        const leftPair = [byX[0], byX[1]].sort((a, b) => a.y - b.y || a.x - b.x);
-        const rightPair = [byX[2], byX[3]].sort((a, b) => a.y - b.y || a.x - b.x);
-        return [leftPair[0], rightPair[0], leftPair[1], rightPair[1]];
-      };
-      if (activeSplit) {
-        const [tl, tr, bl, br] = prevPlayers;
-        const leftMaxX = Math.max(tl.x, bl.x);
-        const rightMinX = Math.min(tr.x, br.x);
-        const crossed =
-          rightMinX < leftMaxX - HYST_X ||
-          bl.y < tl.y - HYST_Y ||
-          br.y < tr.y - HYST_Y;
-        next = crossed ? computeQuad4() : prevPlayers;
-      } else {
-        next = computeQuad4();
-      }
+    } else if (layout === 'quad') {
+      // Fixed slot assignment for 3P/4P: 1P Top-Left, 2P Top-Right, 3P Bottom-Left, 4P Bottom-Right (or Radar)
+      next = [...players].sort((a, b) => a.id - b.id);
     } else {
       next = [...players].sort((a, b) => a.x - b.x || a.id - b.id);
     }
