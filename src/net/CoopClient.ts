@@ -20,6 +20,17 @@ import {
   WorldId,
 } from '../game/types';
 import { ALL_WEAPON_IDS, BOSS_WEAPONS } from '../game/Weapons';
+import {
+  BIN_GUEST_INPUT,
+  BIN_HOST_SFX,
+  BIN_HOST_STATE,
+  decodeGuestInput,
+  decodeHostSfx,
+  decodePackedState,
+  encodeGuestInput,
+  encodeHostSfx,
+  encodePackedState,
+} from './CoopBinary';
 
 export const DEFAULT_COOP_WS_URL = 'wss://chrome-vanguard-coop.aki-n.workers.dev/ws';
 
@@ -505,6 +516,7 @@ export class CoopClient {
       return;
     }
     this.ws = socket;
+    socket.binaryType = 'arraybuffer';
 
     socket.addEventListener('open', () => {
       if (this.ws !== socket) return;
@@ -512,7 +524,12 @@ export class CoopClient {
     });
 
     socket.addEventListener('message', (ev) => {
-      if (this.ws !== socket || typeof ev.data !== 'string') return;
+      if (this.ws !== socket) return;
+      if (ev.data instanceof ArrayBuffer) {
+        this.handleBinaryMessage(ev.data);
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(ev.data) as Record<string, unknown>;
@@ -563,7 +580,7 @@ export class CoopClient {
     if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     if (this.ws.bufferedAmount > 65536) return false;
     try {
-      this.ws.send(JSON.stringify({ type: 'state', data: snapshot }));
+      this.ws.send(encodePackedState(snapshot));
       return true;
     } catch {
       return false;
@@ -574,7 +591,11 @@ export class CoopClient {
     if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.ws.bufferedAmount > 65536) return;
     try {
-      this.ws.send(JSON.stringify({ type: 'event', data: event }));
+      if (event.kind === 'sfx' && event.sound) {
+        this.ws.send(encodeHostSfx(event.sound));
+      } else {
+        this.ws.send(JSON.stringify({ type: 'event', data: event }));
+      }
     } catch {
       // ignore
     }
@@ -584,9 +605,33 @@ export class CoopClient {
     if (!this.isGuest() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.ws.bufferedAmount > 32768) return;
     try {
-      this.ws.send(JSON.stringify({ type: 'input', d: packInput(input) }));
+      this.ws.send(encodeGuestInput(input));
     } catch {
       // ignore
+    }
+  }
+
+  private handleBinaryMessage(buf: ArrayBuffer): void {
+    if (buf.byteLength < 2) return;
+    const type = new Uint8Array(buf)[0];
+
+    if (type === BIN_HOST_STATE && this.isGuest()) {
+      const snap = decodePackedState(buf);
+      if (snap) this.handlers.onState?.(snap);
+      return;
+    }
+
+    if (type === BIN_HOST_SFX && this.isGuest()) {
+      const sound = decodeHostSfx(buf);
+      if (sound) this.handlers.onEvent?.({ kind: 'sfx', sound });
+      return;
+    }
+
+    if (type === BIN_GUEST_INPUT && this.isHost()) {
+      const decoded = decodeGuestInput(buf);
+      if (decoded && decoded.fromSlot > 0) {
+        this.handlers.onGuestInput?.(decoded.fromSlot, decoded.input);
+      }
     }
   }
 

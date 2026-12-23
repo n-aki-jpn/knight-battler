@@ -12,6 +12,9 @@ interface Attachment {
 
 const MAX_PLAYERS = 4;
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
+const BIN_HOST_STATE = 0x01;
+const BIN_HOST_SFX = 0x02;
+const BIN_GUEST_INPUT = 0x10;
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -37,7 +40,7 @@ function getAttachment(ws: WebSocket): Attachment | null {
   return null;
 }
 
-function safeSend(ws: WebSocket, payload: string): void {
+function safeSend(ws: WebSocket, payload: string | ArrayBuffer | ArrayBufferView): void {
   try {
     ws.send(payload);
   } catch {
@@ -120,7 +123,42 @@ export class CoopRoom extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== 'string') return;
+    if (typeof message !== 'string') {
+      const bytes =
+        message instanceof ArrayBuffer
+          ? new Uint8Array(message)
+          : ArrayBuffer.isView(message)
+            ? new Uint8Array(message.buffer, message.byteOffset, message.byteLength)
+            : null;
+      if (!bytes || bytes.byteLength < 2) return;
+      const sender = getAttachment(ws);
+      if (!sender) return;
+      const msgType = bytes[0];
+
+      if (sender.slot === 0 && (msgType === BIN_HOST_STATE || msgType === BIN_HOST_SFX)) {
+        const copy = bytes.slice().buffer;
+        for (const other of this.ctx.getWebSockets()) {
+          if (other !== ws) {
+            safeSend(other, copy);
+          }
+        }
+        return;
+      }
+
+      if (sender.slot > 0 && msgType === BIN_GUEST_INPUT && bytes.byteLength >= 6) {
+        const out = bytes.slice();
+        out[1] = sender.slot;
+        for (const other of this.ctx.getWebSockets()) {
+          if (other === ws) continue;
+          const otherAtt = getAttachment(other);
+          if (otherAtt?.slot === 0) {
+            safeSend(other, out.buffer);
+            break;
+          }
+        }
+      }
+      return;
+    }
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(message) as Record<string, unknown>;
