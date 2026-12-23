@@ -174,6 +174,8 @@ export class EnemySystem {
     this.bossLocked = false;
     this.bossDefeated = false;
     this.bossIntroPending = false;
+    this.killedThisTick = 0;
+    this.killedEnemiesThisTick = [];
     this.nextId = 1;
     this.populateStage();
   }
@@ -646,8 +648,6 @@ export class EnemySystem {
     activeCameraRects: Rect[],
     combat: CombatSystem,
   ): EnemyUpdateResult {
-    this.killedThisTick = 0;
-    this.killedEnemiesThisTick = [];
     let bossGateJustTriggered = false;
     let bossMergeEvent: BossMergeEvent | null = null;
     let bossJustDefeated = false;
@@ -765,13 +765,17 @@ export class EnemySystem {
       }
     }
 
+    const enemyKilledCount = this.killedThisTick;
+    const killedEnemies = this.killedEnemiesThisTick.splice(0, this.killedEnemiesThisTick.length);
+    this.killedThisTick = 0;
+
     return {
       bossGateJustTriggered,
       bossMergeEvent,
       bossJustDefeated,
       bossPhase2JustTriggered,
-      enemyKilledCount: this.killedThisTick,
-      killedEnemies: this.killedEnemiesThisTick,
+      enemyKilledCount,
+      killedEnemies,
     };
   }
 

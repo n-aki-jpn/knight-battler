@@ -1246,6 +1246,33 @@ export class GameEngine {
     return { x: a.minX, y: a.minY, w: a.maxX - a.minX, h: a.maxY - a.minY };
   }
 
+  private unlockMidBossArena(dropX?: number, dropY?: number): void {
+    this.midBossLocked = false;
+    if (this.midBossDefeated) return;
+    this.midBossDefeated = true;
+    const a = this.stage.midBossArena;
+    const x = dropX ?? (a ? (a.minX + a.maxX) * 0.5 : this.players[0]?.x ?? 0);
+    const y = dropY ?? (a ? a.floorY : this.stage.floorY);
+    if (a) {
+      this.combat.spawnRing(a.minX, a.floorY - 90, 95, '#ff3868', 0.65);
+      this.combat.spawnRing(a.maxX, a.floorY - 90, 95, '#ff3868', 0.65);
+    }
+    this.spawnPickup('hp_large', x - 26, y - 24, -220);
+    this.spawnPickup('stock_up', x + 26, y - 24, -240);
+    this.combat.addLinkGauge(30);
+    this.combat.spawnPopup(x, y - 84, 'MID-BOSS DEFEATED! AREA UNLOCKED', '#ffd84d', 1.2, 'warp');
+    this.playSfx('linkBurst');
+    this.story.showRadio(
+      {
+        speaker: 'hq',
+        speakerName: 'OP: SERA',
+        text: 'ダークライバル撃破確認！エリア封鎖を解除した。前進せよ！',
+        accentColor: '#10ffb0',
+      },
+      3.6,
+    );
+  }
+
   public triggerAttack(playerId = 0, chargeLevel: 0 | 1 | 2 = 0): void {
     const p = this.players[playerId];
     if (!p || p.downed) return;
@@ -2844,27 +2871,7 @@ export class GameEngine {
     if (enemyResult.killedEnemies.length > 0) {
       for (const kill of enemyResult.killedEnemies) {
         if (kill.kind === 'miniboss') {
-          this.midBossLocked = false;
-          this.midBossDefeated = true;
-          if (this.stage.midBossArena) {
-            const a = this.stage.midBossArena;
-            this.combat.spawnRing(a.minX, a.floorY - 90, 95, '#ff3868', 0.65);
-            this.combat.spawnRing(a.maxX, a.floorY - 90, 95, '#ff3868', 0.65);
-          }
-          this.spawnPickup('hp_large', kill.x - 26, kill.y - 24, -220);
-          this.spawnPickup('stock_up', kill.x + 26, kill.y - 24, -240);
-          this.combat.addLinkGauge(30);
-          this.combat.spawnPopup(kill.x, kill.y - 84, 'MID-BOSS DEFEATED! AREA UNLOCKED', '#ffd84d', 1.2, 'warp');
-          this.sound.play('linkBurst');
-          this.story.showRadio(
-            {
-              speaker: 'hq',
-              speakerName: 'OP: SERA',
-              text: 'ダークライバル撃破確認！エリア封鎖を解除した。前進せよ！',
-              accentColor: '#10ffb0',
-            },
-            3.6,
-          );
+          this.unlockMidBossArena(kill.x, kill.y);
         } else if (kill.kind !== 'boss') {
           const r = Math.random();
           if (r < 0.07) {
@@ -3005,6 +3012,12 @@ export class GameEngine {
 
     // Update combat pool (projectiles, slash arcs, hit sparks, popups, link burst)
     this.combat.update(dt, this.players, this.stage, this.enemies.enemies);
+
+    // Fail-safe: immediately release mid-boss lockdown the very frame the mid-boss dies
+    if (this.midBossLocked && !this.enemies.hasAliveMidBoss()) {
+      const deadMb = this.enemies.enemies.find((e) => e.kind === 'miniboss');
+      this.unlockMidBossArena(deadMb?.x, deadMb?.y);
+    }
 
     // Update warp visual effects
     for (let i = this.warpEffects.length - 1; i >= 0; i--) {
