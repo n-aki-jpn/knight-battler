@@ -55,6 +55,36 @@ function makeButtonMemory(): ButtonMemory {
   };
 }
 
+export interface TouchInputState {
+  active: boolean;
+  moveX: number;
+  moveY: number;
+  jump: boolean;
+  attack: boolean;
+  dash: boolean;
+  warp: boolean;
+  targetSwitch: boolean;
+  link: boolean;
+  weaponSwitch: boolean;
+  pause: boolean;
+}
+
+function emptyTouchState(): TouchInputState {
+  return {
+    active: false,
+    moveX: 0,
+    moveY: 0,
+    jump: false,
+    attack: false,
+    dash: false,
+    warp: false,
+    targetSwitch: false,
+    link: false,
+    weaponSwitch: false,
+    pause: false,
+  };
+}
+
 export interface GamepadInfo {
   slot: number;
   index: number;
@@ -115,6 +145,8 @@ export class InputManager {
   private keysHeld = new Set<string>();
   private keysPressed = new Set<string>();
   private keysReleased = new Set<string>();
+  private touchState: TouchInputState = emptyTouchState();
+  private touchPrev: ButtonMemory = makeButtonMemory();
   private padPrev: ButtonMemory[] = [
     makeButtonMemory(),
     makeButtonMemory(),
@@ -166,6 +198,7 @@ export class InputManager {
       this.keysHeld.clear();
       this.keysPressed.clear();
       this.keysReleased.clear();
+      this.resetTouchState();
     };
 
     this.padConnectHandler = () => {
@@ -266,6 +299,18 @@ export class InputManager {
     return Boolean(pads[slot]);
   }
 
+  public setTouchState(partial: Partial<TouchInputState>): void {
+    Object.assign(this.touchState, partial);
+    if (partial.active !== false) {
+      this.touchState.active = true;
+    }
+  }
+
+  public resetTouchState(): void {
+    this.touchState = emptyTouchState();
+    this.touchPrev = makeButtonMemory();
+  }
+
   public pollPausePressed(): boolean {
     const pads = this.getConnectedGamepads();
     let pressed = false;
@@ -280,6 +325,12 @@ export class InputManager {
         // Prevent the same '+' press (buttons[9]) from firing menu confirm on the same/next frame
         prev.confirm = true;
       }
+    }
+    if (this.touchState.active) {
+      if (this.touchState.pause && !this.touchPrev.pause) {
+        pressed = true;
+      }
+      this.touchPrev.pause = this.touchState.pause;
     }
     return pressed;
   }
@@ -330,6 +381,43 @@ export class InputManager {
 
       if (left || right || up || down || confirm || cancel || prevTab || nextTab || anyPressed) {
         actions.push({ slot, left, right, up, down, confirm, cancel, prevTab, nextTab, anyPressed });
+      }
+    }
+
+    if (this.touchState.active) {
+      const t = this.touchState;
+      const p = this.touchPrev;
+      const leftNow = t.moveX < -0.5;
+      const rightNow = t.moveX > 0.5;
+      const upNow = t.moveY < -0.5;
+      const downNow = t.moveY > 0.5;
+      const confirmNow = t.attack || t.jump;
+      const cancelNow = t.dash;
+      const anyNow = leftNow || rightNow || upNow || downNow || confirmNow || cancelNow || t.warp || t.targetSwitch;
+
+      const left = leftNow && !p.left;
+      const right = rightNow && !p.right;
+      const up = upNow && !p.up;
+      const down = downNow && !p.down;
+      const confirm = confirmNow && !p.confirm;
+      const cancel = cancelNow && !p.cancel;
+      const prevTab = t.targetSwitch && !p.targetSwitch;
+      const nextTab = t.warp && !p.warp;
+      const anyPressed = anyNow && !p.any;
+
+      p.left = leftNow;
+      p.right = rightNow;
+      p.up = upNow;
+      p.down = downNow;
+      p.confirm = confirmNow;
+      p.cancel = cancelNow;
+      p.targetSwitch = t.targetSwitch;
+      p.warp = t.warp;
+      p.pause = t.pause;
+      p.any = anyNow;
+
+      if (left || right || up || down || confirm || cancel || prevTab || nextTab || anyPressed) {
+        actions.push({ slot: 0, left, right, up, down, confirm, cancel, prevTab, nextTab, anyPressed });
       }
     }
 
@@ -387,6 +475,39 @@ export class InputManager {
 
     // Gamepad API auto-detect for 1P-4P (including Nintendo Switch Pro Controller)
     this.mergeGamepad(playerId, input);
+
+    // Virtual multi-touch gamepad (controls 1P on touch devices with zero click delay)
+    if (playerId === 0 && this.touchState.active) {
+      const t = this.touchState;
+      const p = this.touchPrev;
+      if (Math.abs(t.moveX) > 0.05) input.moveX = t.moveX;
+      if (Math.abs(t.moveY) > 0.05) input.moveY = t.moveY;
+      if (t.jump) input.jumpHeld = true;
+      if (t.jump && !p.jump) input.jumpPressed = true;
+      if (t.attack) input.attackHeld = true;
+      if (t.attack && !p.attack) input.attackPressed = true;
+      if (!t.attack && p.attack) input.attackReleased = true;
+      if (t.dash && !p.dash) input.dashPressed = true;
+      if (t.warp && !p.warp) input.warpPressed = true;
+      if (t.targetSwitch && !p.targetSwitch) input.targetSwitchPressed = true;
+      if (t.link && !p.link) input.linkPressed = true;
+      if (t.weaponSwitch && !p.weaponSwitch) input.weaponSwitchPressed = true;
+
+      p.jump = t.jump;
+      p.attack = t.attack;
+      p.dash = t.dash;
+      p.warp = t.warp;
+      p.targetSwitch = t.targetSwitch;
+      p.link = t.link;
+      p.weaponSwitch = t.weaponSwitch;
+      p.pause = t.pause;
+      p.left = t.moveX < -0.5;
+      p.right = t.moveX > 0.5;
+      p.up = t.moveY < -0.5;
+      p.down = t.moveY > 0.5;
+      p.confirm = t.attack || t.jump;
+      p.cancel = t.dash;
+    }
 
     return input;
   }

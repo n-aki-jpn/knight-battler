@@ -296,6 +296,10 @@ export class GameEngine {
     return this.assetManager;
   }
 
+  public getInputManager(): InputManager {
+    return this.input;
+  }
+
   public toggleMute(): boolean {
     this.sound.unlock();
     const muted = this.sound.toggleMute();

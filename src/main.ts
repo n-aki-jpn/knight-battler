@@ -3,6 +3,7 @@ import { GameEngine } from './game/GameEngine';
 import { GameSnapshot } from './game/types';
 import { AssetStudio } from './ui/AssetStudio';
 import { GamepadGuide } from './ui/GamepadGuide';
+import { TouchControls } from './ui/TouchControls';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
 if (!canvas) {
@@ -45,10 +46,32 @@ const btnSecret = document.getElementById('btn-secret') as HTMLButtonElement | n
 const btnDown = document.getElementById('btn-down') as HTMLButtonElement | null;
 const btnPad = document.getElementById('btn-pad') as HTMLButtonElement | null;
 const btnPadPub = document.getElementById('btn-pad-pub') as HTMLButtonElement | null;
+const btnTouch = document.getElementById('btn-touch') as HTMLButtonElement | null;
+const btnTouchPub = document.getElementById('btn-touch-pub') as HTMLButtonElement | null;
+const btnFullPub = document.getElementById('btn-full-pub') as HTMLButtonElement | null;
+const btnPortraitFull = document.getElementById('btn-portrait-full') as HTMLButtonElement | null;
+const btnPortraitDismiss = document.getElementById('btn-portrait-dismiss') as HTMLButtonElement | null;
+const portraitGuard = document.getElementById('portrait-guard') as HTMLElement | null;
+const stageWrap = document.getElementById('stage-wrap') as HTMLElement | null;
 const btnStudio = document.getElementById('btn-studio') as HTMLButtonElement | null;
 const controlsBar = document.getElementById('controls-bar') as HTMLElement | null;
 
 let engine: GameEngine | null = null;
+let touchControls: TouchControls | null = null;
+
+async function toggleFullscreenLandscape(): Promise<void> {
+  try {
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen();
+      const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+      await orient?.lock?.('landscape')?.catch(() => {});
+    } else {
+      await document.exitFullscreen();
+    }
+  } catch {
+    /* fullscreen not supported or blocked */
+  }
+}
 
 function syncPair(a: HTMLButtonElement | null, b: HTMLButtonElement | null, text: string, active: boolean): void {
   for (const el of [a, b]) {
@@ -93,6 +116,12 @@ function syncHud(state: GameSnapshot): void {
     : `PAD: ${state.connectedPads}`;
   syncPair(btnPad, btnPadPub, padText, state.connectedPads > 0);
 
+  if (touchControls) {
+    const modeLabel = touchControls.getMode().toUpperCase();
+    syncPair(btnTouch, btnTouchPub, `Touch: ${modeLabel}`, touchControls.isVisible());
+    touchControls.syncState(state, muted);
+  }
+
   // Dynamic controls bar: show Switch Pro Controller button guide clearly when connected!
   if (controlsBar) {
     const bgmLabel = state.bgmTrackLabel ?? '-';
@@ -114,6 +143,28 @@ function syncHud(state: GameSnapshot): void {
 
 const instance = new GameEngine(canvas, syncHud);
 engine = instance;
+if (stageWrap) {
+  touchControls = new TouchControls(stageWrap, instance.getInputManager(), {
+    onPause: () => instance.togglePause(),
+    onFullscreen: () => void toggleFullscreenLandscape(),
+    onMute: () => instance.toggleMute(),
+  });
+}
+for (const b of [btnTouch, btnTouchPub]) {
+  b?.addEventListener('click', () => {
+    if (!touchControls) return;
+    const mode = touchControls.toggleMode();
+    syncPair(btnTouch, btnTouchPub, `Touch: ${mode.toUpperCase()}`, touchControls.isVisible());
+  });
+}
+btnFullPub?.addEventListener('click', () => void toggleFullscreenLandscape());
+btnPortraitFull?.addEventListener('click', () => {
+  portraitGuard?.classList.add('dismissed');
+  void toggleFullscreenLandscape();
+});
+btnPortraitDismiss?.addEventListener('click', () => {
+  portraitGuard?.classList.add('dismissed');
+});
 const assetStudio = new AssetStudio(instance.getAssetManager(), () => {
   btnStudio?.classList.remove('active');
 });
