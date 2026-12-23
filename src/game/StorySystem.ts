@@ -1,5 +1,5 @@
-import { STAGE_CATALOG } from './StagesCatalog';
-import { ActiveDialogueState, DialogueLine, RadioCommsState, StageId, UPGRADE_CATALOG, UpgradeId } from './types';
+import { getWorldMeta, STAGE_CATALOG } from './StagesCatalog';
+import { ActiveDialogueState, DialogueLine, RadioCommsState, StageId, UPGRADE_CATALOG, UpgradeId, WorldId } from './types';
 import { BOSS_WEAPONS } from './Weapons';
 
 const KRONOS = (text: string): DialogueLine => ({
@@ -100,7 +100,7 @@ interface StageRadioTrigger {
 
 const CHARS_PER_SEC = 42;
 
-const STAGE_RADIO_TRIGGERS: Record<StageId, StageRadioTrigger[]> = {
+const STAGE_RADIO_TRIGGERS: Partial<Record<StageId, StageRadioTrigger[]>> = {
   intro: [
     {
       x: 140,
@@ -257,6 +257,22 @@ export class StorySystem {
           AXEL('理屈はいい。俺たちの答えは、この連携の弾丸で叩き込んでやる！'),
           IRIS('みんな、準備はいい？最後のリンクバースト、いくよっ！'),
         ];
+      default: {
+        const cfg = STAGE_CATALOG[stageId];
+        const world = getWorldMeta(cfg.worldId);
+        if (cfg.isWorldFinal) {
+          return [
+            BOSS(stageId, `……ヨクゾ${world.title}ノ中枢マデ辿リ着イタ、VANGUARDヨ。`),
+            RAY(`こいつがこの領域の支配者「${cfg.bossName}」……！`),
+            BOSS(stageId, 'コノ宙域ノ秩序ハワレガ統ベル。全領域、粛清ヲ開始スル！'),
+            IRIS('みんな、リンクを合わせて全力で押し切ろうっ！'),
+          ];
+        }
+        return [
+          BOSS(stageId, `コノ「${cfg.title}」ヲ通スワケニハイカヌ……！`),
+          RAY(`標的「${cfg.bossName}」を確認！連携で突破するぞ！`),
+        ];
+      }
     }
   }
 
@@ -297,6 +313,45 @@ export class StorySystem {
       BOSS('final', 'リミッター全面解除――オーバードライブ【OMEGA GENESIS】起動！'),
       HQ('危険！オメガのエネルギー波形が測定不能領域に突入！第二形態へ移行する！'),
       RAY('怯むな！ここが正念場だ――全員でリンクを合わせて押し切るぞ！'),
+    ];
+  }
+
+  getWorldUnlockedDialogue(nextWorldId: WorldId): DialogueLine[] {
+    const next = getWorldMeta(nextWorldId);
+    if (nextWorldId === 'sky') {
+      return [
+        NAR('OMEGAの崩壊と同時に、成層圏の封鎖ゲートが光とともに開かれた――。'),
+        HQ(`緊急通信！新たな広域セクター【${next.code}：${next.title}】への航路が解放されました！`),
+        RAY('電脳都市の先には、まだ天空の浮遊諸島が待っていたのか……！'),
+        IRIS('うわっ、雲海と浮島だ！風に乗って新しい冒険の始まりだね！'),
+        AXEL('よし、ステージセレクトのタブから【W2 天空諸島】へ出撃するぞ！'),
+      ];
+    }
+    if (nextWorldId === 'ocean') {
+      return [
+        NAR('天空神殿アイテールが静まり、雲海の下に蒼き深海への転移門が現れた――。'),
+        HQ(`新たな広域セクター【${next.code}：${next.title}】を解放しました！`),
+        AXEL('今度は海の底か！水圧も大渦も俺たちのバスターで吹き飛ばしてやる！'),
+        IRIS('ステージセレクトから【W3 深海領域】へ切り替えられるよっ！'),
+      ];
+    }
+    return [
+      NAR('深淵王宮オケアノスが落ち、光はついに大気圏外へと突き抜ける――。'),
+      HQ(`最終広域セクター【${next.code}：${next.title}】へのワープゲートが起動！`),
+      RAY('銀河の果て――そこがすべての黒幕が待つ最終領域だ。'),
+      IRIS('みんな、最後まで一緒に行こう！【W4 銀河宇宙】へ発進！'),
+    ];
+  }
+
+  getWorldAwakening(worldId: WorldId): DialogueLine[] {
+    if (worldId === 'cyber') return this.getOmegaAwakening();
+    const world = getWorldMeta(worldId);
+    const bossCfg = STAGE_CATALOG[world.finalId];
+    return [
+      NAR(`${world.title}の8つのセクターは、すべて解放された――。`),
+      HQ(`警告！エネルギー波形がマップ中央の【${bossCfg.code}】へ収束しています！`),
+      BOSS(world.finalId, `……ヨクゾ8ツノ鍵ヲ揃エタ。ワレコソ${bossCfg.bossName}。最終審判ノ刻ダ。`),
+      RAY('中央のゲートが開いたぞ！全武装とリンクを合わせて決着をつけよう！'),
     ];
   }
 
@@ -422,7 +477,20 @@ export class StorySystem {
 
   checkStageTriggers(stageId: StageId, progressRatio: number): void {
     const list = STAGE_RADIO_TRIGGERS[stageId];
-    if (!list) return;
+    if (!list) {
+      const cfg = STAGE_CATALOG[stageId];
+      if (!this.firedTriggers.has(0) && progressRatio >= 0.03) {
+        this.firedTriggers.add(0);
+        this.showRadio(HQ(`${cfg.code}「${cfg.title}」突入！${cfg.gimmickSummary}に注意せよ。`), 4.5);
+      } else if (!this.firedTriggers.has(1) && progressRatio >= 0.45) {
+        this.firedTriggers.add(1);
+        this.showRadio(RAY(`中間エリア突破！この先にライバル機が待ち受けているはずだ！`), 4.5);
+      } else if (!this.firedTriggers.has(2) && progressRatio >= 0.8) {
+        this.firedTriggers.add(2);
+        this.showRadio(IRIS(`ボスゲートまであと少し！標的「${cfg.bossName}」に備えよう！`), 4.5);
+      }
+      return;
+    }
     for (let i = 0; i < list.length; i++) {
       if (this.firedTriggers.has(i)) continue;
       if (progressRatio >= list[i].x / 5560) {

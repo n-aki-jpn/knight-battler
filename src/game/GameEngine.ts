@@ -10,7 +10,7 @@ import { Player } from './Player';
 import { Renderer } from './Renderer';
 import { SoundManager } from './SoundManager';
 import { Stage } from './Stage';
-import { getStageConfig, GRID_STAGE_ORDER } from './StagesCatalog';
+import { getStageConfig, getWorldFinalId, getWorldGrid, getWorldMeta } from './StagesCatalog';
 import { StorySystem } from './StorySystem';
 import {
   AreaBannerState,
@@ -35,6 +35,8 @@ import {
   WeaponBannerState,
   WeaponId,
   WeaponPickupState,
+  WORLD_ORDER,
+  WorldId,
 } from './types';
 import { ALL_WEAPON_IDS, BOSS_WEAPONS, loadUnlockedWeapons, saveUnlockedWeapons, weaponForStage } from './Weapons';
 
@@ -99,7 +101,8 @@ export class GameEngine {
   private titleConfirmNewGame = false;
   private titleConfirmChoice: 0 | 1 = 0;
   private currentStageId: StageId = 'intro';
-  private stageSelectCursor = 0; // index into GRID_STAGE_ORDER (0..8)
+  private selectedWorldId: WorldId = 'cyber';
+  private stageSelectCursor = 0; // index into current world's 3x3 grid (0..8)
   private splitMode: SplitMode = 'vertical';
   private bossLocked = false;
   private bossGateTriggered = false;
@@ -330,13 +333,17 @@ export class GameEngine {
         return 'gameover';
       case 'ending':
         return 'ending';
-      case 'playing':
+      case 'playing': {
+        const cfg = getStageConfig(this.currentStageId);
         if (this.bossLocked || this.bossGateTriggered) {
-          if (this.currentStageId === 'final') {
+          if (cfg.isWorldFinal) {
             return this.enemies.boss?.phase === 2 ? 'final_boss_p2' : 'final_boss';
           }
           return 'boss';
         }
+        if (cfg.worldId === 'sky') return 'stage_sky';
+        if (cfg.worldId === 'ocean') return 'stage_ocean';
+        if (cfg.worldId === 'space') return 'stage_space';
         if (
           this.currentStageId === 'cryo' ||
           this.currentStageId === 'gravity' ||
@@ -353,6 +360,7 @@ export class GameEngine {
           return 'stage_heat';
         }
         return 'stage_cyber';
+      }
     }
   }
 
@@ -445,7 +453,7 @@ export class GameEngine {
       this.sound.play('uiConfirm');
       this.camera.update(this.players, this.stage, this.splitMode, this.bossLocked, FIXED_DT);
     } else if (phase === 'stage_select') {
-      if (this.stageSelectCursor === 4 && !this.campaign.isFinalUnlocked()) {
+      if (this.stageSelectCursor === 4 && !this.campaign.isWorldFinalUnlocked(this.selectedWorldId)) {
         this.stageSelectCursor = 0;
       }
       this.sound.play('uiConfirm');
@@ -473,7 +481,8 @@ export class GameEngine {
     this.sound.unlock();
     const cfg = getStageConfig(id);
     this.currentStageId = id;
-    const gridIdx = GRID_STAGE_ORDER.indexOf(id);
+    this.selectedWorldId = cfg.worldId;
+    const gridIdx = getWorldGrid(cfg.worldId).indexOf(id);
     if (gridIdx >= 0) this.stageSelectCursor = gridIdx;
 
     this.stage.buildForStage(cfg);
@@ -551,15 +560,72 @@ export class GameEngine {
     this.emitState();
   }
 
+  public selectWorld(worldId: WorldId): void {
+    if (!this.campaign.isWorldUnlocked(worldId)) {
+      this.sound.play('uiMove');
+      const wMeta = getWorldMeta(worldId);
+      this.story.showRadio(
+        {
+          speaker: 'hq',
+          speakerName: 'OP: SERA',
+          text: `${wMeta.title}は未解放だ（${wMeta.unlockRequirementText}）。`,
+          accentColor: '#ff5a5a',
+        },
+        3.2,
+      );
+      return;
+    }
+    if (this.selectedWorldId === worldId) return;
+    this.selectedWorldId = worldId;
+    if (this.stageSelectCursor === 4 && !this.campaign.isWorldFinalUnlocked(worldId)) {
+      this.stageSelectCursor = 0;
+    }
+    this.sound.play('uiConfirm');
+    this.maybeTriggerOmegaAwakening();
+    this.emitState();
+  }
+
+  public cycleWorld(delta: 1 | -1): void {
+    const unlocked = this.campaign.getUnlockedWorlds();
+    if (unlocked.length <= 1) return;
+    const idx = Math.max(0, unlocked.indexOf(this.selectedWorldId));
+    const next = unlocked[(idx + delta + unlocked.length) % unlocked.length];
+    this.selectWorld(next);
+  }
+
   public unlockAllStages(): void {
     this.sound.unlock();
-    this.campaign.unlockAllEightStages();
-    this.unlockWeapon(undefined, true);
-    this.stageSelectCursor = 4; // Highlight unlocked OMEGA CITADEL center tile
-    this.phase = 'stage_select';
-    this.story.startCutscene(this.story.getOmegaAwakening(), 'ALERT // OMEGA AWAKENING', undefined, true);
-    this.campaign.markOmegaAwakened();
-    this.sound.play('bossAlarm');
+    if (!this.campaign.isWorldFinalUnlocked(this.selectedWorldId)) {
+      this.campaign.unlockWorldStages(this.selectedWorldId);
+      this.unlockWeapon(undefined, true);
+      this.stageSelectCursor = 4;
+      this.phase = 'stage_select';
+      this.story.startCutscene(
+        this.story.getWorldAwakening(this.selectedWorldId),
+        `ALERT // ${getWorldMeta(this.selectedWorldId).code} AWAKENING`,
+        undefined,
+        true,
+      );
+      this.campaign.markWorldAwakened(this.selectedWorldId);
+      this.sound.play('bossAlarm');
+    } else {
+      this.campaign.unlockAllWorlds();
+      this.unlockWeapon(undefined, true);
+      const nextIdx = (WORLD_ORDER.indexOf(this.selectedWorldId) + 1) % WORLD_ORDER.length;
+      this.selectedWorldId = WORLD_ORDER[nextIdx];
+      this.stageSelectCursor = 4;
+      this.phase = 'stage_select';
+      this.sound.play('linkBurst');
+      this.story.showRadio(
+        {
+          speaker: 'hq',
+          speakerName: 'DEBUG // ALL WORLDS',
+          text: `全4エリア（36ステージ）解放完了！現在の表示: ${getWorldMeta(this.selectedWorldId).title}`,
+          accentColor: '#10ffb0',
+        },
+        4.0,
+      );
+    }
     this.emitState();
   }
 
@@ -587,10 +653,16 @@ export class GameEngine {
   }
 
   private maybeTriggerOmegaAwakening(): void {
-    if (this.campaign.isFinalUnlocked() && !this.campaign.omegaAwakened) {
-      this.campaign.markOmegaAwakened();
+    const w = this.selectedWorldId;
+    if (this.campaign.isWorldFinalUnlocked(w) && !this.campaign.isWorldAwakened(w)) {
+      this.campaign.markWorldAwakened(w);
       this.stageSelectCursor = 4;
-      this.story.startCutscene(this.story.getOmegaAwakening(), 'ALERT // OMEGA AWAKENING', undefined, true);
+      this.story.startCutscene(
+        this.story.getWorldAwakening(w),
+        `ALERT // ${getWorldMeta(w).code} AWAKENING`,
+        undefined,
+        true,
+      );
       this.sound.play('bossAlarm');
     }
   }
@@ -1050,8 +1122,10 @@ export class GameEngine {
       stageTheme: cfg.theme,
       clearedStages: [...this.campaign.clearedStages],
       introCleared: this.campaign.introCleared,
-      finalUnlocked: this.campaign.isFinalUnlocked(),
+      finalUnlocked: this.campaign.isWorldFinalUnlocked(this.selectedWorldId),
       stageSelectCursor: this.stageSelectCursor,
+      selectedWorldId: this.selectedWorldId,
+      unlockedWorlds: this.campaign.getUnlockedWorlds(),
       activeDialogue: this.story.getActiveDialogue(),
       radioComms: this.story.getRadioComms(),
       finalCleared: this.campaign.finalCleared,
@@ -1196,15 +1270,17 @@ export class GameEngine {
   }
 
   private tryDeployStageCursor(): void {
-    const id = GRID_STAGE_ORDER[this.stageSelectCursor];
+    const grid = getWorldGrid(this.selectedWorldId);
+    const finalId = getWorldFinalId(this.selectedWorldId);
+    const id = grid[this.stageSelectCursor];
     if (!id) return;
-    if (id === 'final' && !this.campaign.isFinalUnlocked()) {
+    if (id === finalId && !this.campaign.isWorldFinalUnlocked(this.selectedWorldId)) {
       this.sound.play('uiMove');
       this.story.showRadio(
         {
           speaker: 'hq',
           speakerName: 'OP: SERA',
-          text: `OMEGA CITADEL はロック中だ（残り ${8 - this.campaign.getEightClearedCount()} セクター）。`,
+          text: `${getStageConfig(finalId).code} はロック中だ（残り ${8 - this.campaign.getWorldEightClearedCount(this.selectedWorldId)} セクター）。`,
           accentColor: '#ff5a5a',
         },
         3.2,
@@ -1215,7 +1291,7 @@ export class GameEngine {
   }
 
   private moveStageCursor(dx: number, dy: number): void {
-    const finalLocked = !this.campaign.isFinalUnlocked();
+    const finalLocked = !this.campaign.isWorldFinalUnlocked(this.selectedWorldId);
     let col = this.stageSelectCursor % 3;
     let row = Math.floor(this.stageSelectCursor / 3);
     col = (col + dx + 3) % 3;
@@ -1389,6 +1465,12 @@ export class GameEngine {
       } else if (e.code === 'Escape' || e.code === 'Backspace') {
         e.preventDefault();
         this.setPhase('select');
+      } else if (e.code === 'KeyQ' || e.code === 'BracketLeft') {
+        e.preventDefault();
+        this.cycleWorld(-1);
+      } else if (e.code === 'KeyE' || e.code === 'BracketRight') {
+        e.preventDefault();
+        this.cycleWorld(1);
       } else if (e.code === 'KeyP') {
         e.preventDefault();
         this.selectStage('intro');
@@ -1537,15 +1619,26 @@ export class GameEngine {
     }
 
     if (this.phase === 'stage_select') {
-      // Exact rects shared with @ui-render
-      const finalLocked = !this.campaign.isFinalUnlocked();
-      for (let i = 0; i < GRID_STAGE_ORDER.length; i++) {
+      // 4-World Tab Bar clicks (y = 50..74, x = 28 + idx * 188, w = 180)
+      if (ly >= 50 && ly <= 74) {
+        for (let i = 0; i < WORLD_ORDER.length; i++) {
+          const tx = 28 + i * 188;
+          if (lx >= tx && lx <= tx + 180) {
+            this.selectWorld(WORLD_ORDER[i]);
+            return;
+          }
+        }
+      }
+      // 3x3 Stage Grid clicks (y = 82 + row * 100, h = 90)
+      const grid = getWorldGrid(this.selectedWorldId);
+      const finalLocked = !this.campaign.isWorldFinalUnlocked(this.selectedWorldId);
+      for (let i = 0; i < grid.length; i++) {
         if (i === 4 && finalLocked) continue; // Center tile hidden until 8/8 cleared
         const col = i % 3;
         const row = Math.floor(i / 3);
         const tx = 28 + col * 162;
-        const ty = 76 + row * 104;
-        if (lx >= tx && lx <= tx + 148 && ly >= ty && ly <= ty + 92) {
+        const ty = 82 + row * 100;
+        if (lx >= tx && lx <= tx + 148 && ly >= ty && ly <= ty + 90) {
           if (this.stageSelectCursor === i) {
             this.tryDeployStageCursor();
           } else {
@@ -1667,7 +1760,11 @@ export class GameEngine {
               this.titleConfirmChoice = this.titleConfirmChoice === 0 ? 1 : 0;
               this.sound.play('uiMove');
               this.emitState();
-            } else if (act.cancel) {
+            } else if (act.prevTab) {
+            this.cycleWorld(-1);
+          } else if (act.nextTab) {
+            this.cycleWorld(1);
+          } else if (act.cancel) {
               this.titleConfirmNewGame = false;
               this.sound.play('uiMove');
               this.emitState();
@@ -1720,6 +1817,10 @@ export class GameEngine {
             this.moveStageCursor(0, -1);
           } else if (act.down) {
             this.moveStageCursor(0, 1);
+          } else if (act.prevTab) {
+            this.cycleWorld(-1);
+          } else if (act.nextTab) {
+            this.cycleWorld(1);
           } else if (act.cancel) {
             this.setPhase('select');
             break;
@@ -2230,15 +2331,40 @@ export class GameEngine {
           },
           true,
         );
-      } else if (this.currentStageId === 'final') {
-        // Final boss defeated -> True Ending cutscene -> 'ending'
-        this.campaign.markStageCleared('final');
+      } else if (this.currentStageId === 'space_final') {
+        // Grand True Ending after conquering all 4 Worlds!
+        this.campaign.markStageCleared('space_final');
         this.story.startCutscene(
           this.story.getTrueEnding(),
-          'MISSION COMPLETE // TRUE ENDING',
+          'GRAND FINALE // COSMOS CONQUERED',
           () => {
             this.phase = 'ending';
             this.clearAutoReturnTimer = 6.5;
+            this.sound.play('linkBurst');
+          },
+          true,
+        );
+      } else if (
+        this.currentStageId === 'final' ||
+        this.currentStageId === 'sky_final' ||
+        this.currentStageId === 'ocean_final'
+      ) {
+        // World Final Boss defeated -> unlock next World (Cyber -> Sky -> Ocean -> Space)!
+        this.campaign.markStageCleared(this.currentStageId);
+        const nextWorld: WorldId =
+          this.currentStageId === 'final'
+            ? 'sky'
+            : this.currentStageId === 'sky_final'
+              ? 'ocean'
+              : 'space';
+        this.story.startCutscene(
+          this.story.getWorldUnlockedDialogue(nextWorld),
+          `NEW AREA UNLOCKED // ${getWorldMeta(nextWorld).code}`,
+          () => {
+            this.selectedWorldId = nextWorld;
+            this.stageSelectCursor = 0;
+            this.phase = 'clear';
+            this.clearAutoReturnTimer = 3.2;
             this.sound.play('linkBurst');
           },
           true,
@@ -2443,8 +2569,10 @@ export class GameEngine {
         stageTheme: cfg.theme,
         clearedStages: [...this.campaign.clearedStages],
         introCleared: this.campaign.introCleared,
-        finalUnlocked: this.campaign.isFinalUnlocked(),
+        finalUnlocked: this.campaign.isWorldFinalUnlocked(this.selectedWorldId),
         stageSelectCursor: this.stageSelectCursor,
+        selectedWorldId: this.selectedWorldId,
+        unlockedWorlds: this.campaign.getUnlockedWorlds(),
         activeDialogue: this.story.getActiveDialogue(),
         radioComms: this.story.getRadioComms(),
         finalCleared: this.campaign.finalCleared,
@@ -2499,6 +2627,7 @@ export class GameEngine {
       equipWeapon: (playerId: number, id: WeaponId | null) => this.equipWeapon(playerId, id),
       restartStage: () => this.restartStage(),
       selectStage: (id: StageId) => this.selectStage(id),
+      selectWorld: (worldId: WorldId) => this.selectWorld(worldId),
       unlockAllStages: () => this.unlockAllStages(),
       skipDialogue: () => this.skipDialogue(),
       killBoss: () => this.killBoss(),

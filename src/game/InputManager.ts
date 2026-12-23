@@ -75,6 +75,8 @@ export interface MenuPadAction {
   down: boolean;
   confirm: boolean;
   cancel: boolean;
+  prevTab: boolean;
+  nextTab: boolean;
   anyPressed: boolean;
 }
 
@@ -302,6 +304,8 @@ export class InputManager {
       const down = downNow && !prev.down;
       const confirm = dec.confirm && !prev.confirm;
       const cancel = dec.cancel && !prev.cancel;
+      const prevTab = dec.targetSwitch && !prev.targetSwitch;
+      const nextTab = dec.warp && !prev.warp;
       const anyPressed = dec.any && !prev.any;
 
       if (anyPressed && this.onAnyPadInput) {
@@ -324,8 +328,8 @@ export class InputManager {
       prev.targetSwitch = dec.targetSwitch && !dec.link;
       prev.weaponSwitch = dec.weaponSwitch;
 
-      if (left || right || up || down || confirm || cancel || anyPressed) {
-        actions.push({ slot, left, right, up, down, confirm, cancel, anyPressed });
+      if (left || right || up || down || confirm || cancel || prevTab || nextTab || anyPressed) {
+        actions.push({ slot, left, right, up, down, confirm, cancel, prevTab, nextTab, anyPressed });
       }
     }
 

@@ -1,4 +1,5 @@
 import { StageId, WeaponId } from './types';
+import { getStageConfig } from './StagesCatalog';
 
 /**
  * Data-driven boss reward weapon registry.
@@ -114,9 +115,11 @@ export const BOSS_WEAPONS: Record<WeaponId, BossWeaponDef> = {
 
 export const ALL_WEAPON_IDS = Object.keys(BOSS_WEAPONS) as WeaponId[];
 
-/** Which weapon a campaign stage rewards (`intro` and `final` reward null). */
+/** Which weapon a campaign stage rewards (tutorial & world finals reward null). */
 export function weaponForStage(stageId: StageId): WeaponId | null {
-  if (stageId === 'intro' || stageId === 'final') return null;
+  if (stageId === 'intro') return null;
+  const cfg = getStageConfig(stageId);
+  if (cfg?.rewardWeapon) return cfg.rewardWeapon;
   const def = ALL_WEAPON_IDS.map((id) => BOSS_WEAPONS[id]).find((d) => d.sourceStage === stageId);
   return def ? def.id : null;
 }

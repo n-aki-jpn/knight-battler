@@ -555,7 +555,7 @@ export class EnemySystem {
   }
 
   private createBoss(x: number, y: number, cfg: StageConfig): Enemy {
-    const isFinal = cfg.id === 'final';
+    const isFinal = Boolean(cfg.isWorldFinal);
     const mult = this.getBossHpMultiplier(this.playerCount);
     const minX = this.stage.layout === 'horizontal' ? this.stage.bossArenaStartX + 120 : 160;
     const maxX = this.stage.width - 140;

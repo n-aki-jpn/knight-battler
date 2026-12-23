@@ -160,6 +160,26 @@ export class Stage implements StageLike {
         this.buildFinal();
         this.buildVariedHorizontalActs('final', 7, config.layoutSeed);
         break;
+      default: {
+        if (config.layout === 'climb_elevator') {
+          this.buildGravity();
+          // Only World 1 'gravity' has the Amplifier secret room
+          this.secretRoom = null;
+        } else if (config.layout === 'descent') {
+          this.buildHydro();
+        } else {
+          if (config.worldId === 'sky') {
+            this.buildSkyBase(config.layoutSeed);
+          } else if (config.worldId === 'ocean') {
+            this.buildOceanBase(config.layoutSeed);
+          } else {
+            this.buildSpaceBase(config.layoutSeed);
+          }
+          const zones = config.isWorldFinal ? 7 : 6;
+          this.buildVariedHorizontalActs(config.id, zones, config.layoutSeed);
+        }
+        break;
+      }
     }
 
     // Boss Arena: horizontal stages add 5600..6400 arena automatically; vertical stages build their own summit/trench arena
@@ -327,7 +347,7 @@ export class Stage implements StageLike {
 
   private getActSequence(stageId: StageId, zoneCount: number): ZoneArchetype[] {
     const seq: ZoneArchetype[] = ['opening'];
-    const sequences: Record<StageId, ZoneArchetype[]> = {
+    const sequences: Partial<Record<StageId, ZoneArchetype[]>> = {
       intro: [],
       magma: ['stepped_canyon', 'vertical_spire', 'midboss_colosseum', 'skyway_express', 'final_approach'],
       cryo: ['skyway_express', 'chasm_gondola', 'midboss_colosseum', 'vertical_spire', 'final_approach'],
@@ -339,11 +359,150 @@ export class Stage implements StageLike {
       phantom: ['chasm_gondola', 'skyway_express', 'midboss_colosseum', 'stepped_canyon', 'final_approach'],
       final: ['skyway_express', 'vertical_spire', 'midboss_colosseum', 'chasm_gondola', 'stepped_canyon', 'final_approach'],
     };
-    const rest = sequences[stageId] ?? [];
+    const rest = sequences[stageId];
+    if (rest) {
+      for (let i = 0; i < zoneCount - 1; i++) {
+        seq.push(rest[i] ?? (i === zoneCount - 2 ? 'final_approach' : 'stepped_canyon'));
+      }
+      return seq;
+    }
+    // Deterministic varied act ordering for Worlds 2–4
+    const pool: ZoneArchetype[] = ['skyway_express', 'vertical_spire', 'chasm_gondola', 'stepped_canyon'];
+    const seed = getStageConfig(stageId).layoutSeed;
+    const midIdx = Math.floor((zoneCount - 1) / 2);
     for (let i = 0; i < zoneCount - 1; i++) {
-      seq.push(rest[i] ?? (i === zoneCount - 2 ? 'final_approach' : 'stepped_canyon'));
+      if (i === zoneCount - 2) {
+        seq.push('final_approach');
+      } else if (i === midIdx) {
+        seq.push('midboss_colosseum');
+      } else {
+        seq.push(pool[(seed + i) % pool.length]);
+      }
     }
     return seq;
+  }
+
+  /** World 2 (Sky Archipelago) opening blueprint: buoyant cloud islands, updrafts & sky boost chains */
+  private buildSkyBase(seed: number): void {
+    const f = this.floorY;
+    this.addSixSectionGround([
+      { x: 900, w: 280 },
+      { x: 1860, w: 300 },
+      { x: 2860, w: 280 },
+      { x: 3820, w: 320 },
+      { x: 4760, w: 260 },
+    ]);
+    this.platforms.push(
+      { x: 260, y: f - 88, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 600, y: f - 178, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 1220, y: f - 108, w: 290, h: 16, kind: 'elevated', oneWay: true },
+      { x: 1560, y: f - 210, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 2220, y: f - 120, w: 300, h: 16, kind: 'elevated', oneWay: true },
+      { x: 2560, y: f - 220, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 3200, y: f - 104, w: 290, h: 16, kind: 'elevated', oneWay: true },
+      { x: 3520, y: f - 196, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 4200, y: f - 116, w: 320, h: 16, kind: 'bridge', oneWay: true },
+      { x: 5080, y: f - 128, w: 320, h: 16, kind: 'bridge', oneWay: true },
+    );
+    this.updrafts.push(
+      { x: 910, y: f - 280, w: 260, h: 300, liftAccel: 560, kind: 'thermal' },
+      { x: 1870, y: f - 290, w: 280, h: 310, liftAccel: 560, kind: 'thermal' },
+      { x: 2870, y: f - 280, w: 260, h: 300, liftAccel: 560, kind: 'thermal' },
+      { x: 3830, y: f - 300, w: 300, h: 320, liftAccel: 580, kind: 'thermal' },
+    );
+    this.boostPads.push(
+      { x: 420, y: f, w: 110, dir: 1, launchVx: 620, launchVy: -190 },
+      { x: 2280, y: f, w: 110, dir: 1, launchVx: 640, launchVy: -200 },
+      { x: 4320, y: f, w: 110, dir: 1, launchVx: 650, launchVy: -190 },
+    );
+    this.addBouncePad(780, f, 58, -840);
+    this.addBouncePad(2740, f, 58, -840);
+    this.addMoving(`sky-base-m1-${seed}`, 4880, f - 90, 170, 90, 40, 1.25, seed * 0.4);
+    this.addPhase(`sky-base-p1-${seed}`, 1920, f - 140, 180, 3.6, 0.2);
+    if (seed % 2 === 0) {
+      this.addHazard(`sky-base-h1-${seed}`, 1420, f - 260, 42, 260, 'lightning', 3.4, 0.2, 0.9, 0.7, 14);
+      this.addHazard(`sky-base-h2-${seed}`, 3400, f - 260, 42, 260, 'lightning', 3.3, 1.0, 0.9, 0.7, 14);
+    }
+  }
+
+  /** World 3 (Deep Ocean Realm) opening blueprint: wide currents, rising bubbles, ruins & vents */
+  private buildOceanBase(seed: number): void {
+    const f = this.floorY;
+    this.addSixSectionGround([
+      { x: 1020, w: 240 },
+      { x: 2040, w: 260 },
+      { x: 3060, w: 240 },
+      { x: 4060, w: 260 },
+      { x: 4920, w: 220 },
+    ]);
+    this.platforms.push(
+      { x: 260, y: f - 76, w: 260, h: 18, kind: 'elevated', oneWay: true },
+      { x: 600, y: f - 156, w: 340, h: 18, kind: 'bridge', oneWay: true },
+      { x: 1320, y: f - 88, w: 320, h: 18, kind: 'elevated', oneWay: true },
+      { x: 1700, y: f - 168, w: 280, h: 18, kind: 'bridge', oneWay: true },
+      { x: 2360, y: f - 90, w: 320, h: 18, kind: 'elevated', oneWay: true },
+      { x: 2740, y: f - 178, w: 260, h: 18, kind: 'bridge', oneWay: true },
+      { x: 3380, y: f - 92, w: 320, h: 18, kind: 'elevated', oneWay: true },
+      { x: 3740, y: f - 170, w: 260, h: 18, kind: 'bridge', oneWay: true },
+      { x: 4400, y: f - 94, w: 360, h: 18, kind: 'bridge', oneWay: true },
+      { x: 5180, y: f - 110, w: 300, h: 18, kind: 'bridge', oneWay: true },
+    );
+    this.updrafts.push(
+      { x: 1030, y: f - 290, w: 220, h: 310, liftAccel: 420, kind: 'current' },
+      { x: 2050, y: f - 290, w: 240, h: 310, liftAccel: 420, kind: 'current' },
+      { x: 3070, y: f - 290, w: 220, h: 310, liftAccel: 420, kind: 'current' },
+      { x: 4070, y: f - 290, w: 240, h: 310, liftAccel: 420, kind: 'current' },
+    );
+    this.addConveyor(440, f, 420, 165);
+    this.addConveyor(2460, f, 420, -155);
+    this.addConveyor(4420, f, 360, 175);
+    this.addCrumble(`oc-c1-${seed}`, 1060, f - 90, 160);
+    this.addCrumble(`oc-c2-${seed}`, 3100, f - 92, 160);
+    this.addMoving(`oc-m1-${seed}`, 4980, f - 86, 165, 80, 0, 1.15, seed * 0.6);
+    this.addHazard(`oc-h1-${seed}`, 1520, f - 180, 52, 180, seed % 2 === 0 ? 'acid' : 'lava', 3.6, 0.2, 0.9, 1.0, 14);
+    this.addHazard(`oc-h2-${seed}`, 3560, f - 180, 52, 180, seed % 2 === 0 ? 'acid' : 'lava', 3.5, 1.1, 0.9, 1.0, 14);
+    this.addBouncePad(840, f, 58, -760);
+    this.addBouncePad(2900, f, 58, -760);
+  }
+
+  /** World 4 (Galactic Frontier) opening blueprint: low-G leaps, floating phase decks, orbital rails */
+  private buildSpaceBase(seed: number): void {
+    const f = this.floorY;
+    this.addSixSectionGround([
+      { x: 860, w: 320 },
+      { x: 1840, w: 340 },
+      { x: 2840, w: 320 },
+      { x: 3820, w: 360 },
+      { x: 4780, w: 300 },
+    ]);
+    this.platforms.push(
+      { x: 240, y: f - 94, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: 560, y: f - 196, w: 260, h: 16, kind: 'bridge', oneWay: true },
+      { x: 1240, y: f - 120, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: 1560, y: f - 230, w: 240, h: 16, kind: 'bridge', oneWay: true },
+      { x: 2240, y: f - 110, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: 2560, y: f - 220, w: 240, h: 16, kind: 'bridge', oneWay: true },
+      { x: 3220, y: f - 130, w: 280, h: 16, kind: 'elevated', oneWay: true },
+      { x: 3540, y: f - 240, w: 240, h: 16, kind: 'bridge', oneWay: true },
+      { x: 4260, y: f - 120, w: 340, h: 16, kind: 'bridge', oneWay: true },
+      { x: 5140, y: f - 120, w: 300, h: 16, kind: 'bridge', oneWay: true },
+    );
+    this.updrafts.push(
+      { x: 880, y: f - 320, w: 280, h: 340, liftAccel: 480, kind: 'gravity' },
+      { x: 2860, y: f - 320, w: 280, h: 340, liftAccel: 480, kind: 'gravity' },
+    );
+    this.addPhase(`sp-p1-${seed}`, 1920, f - 120, 190, 3.2, 0.0);
+    this.addPhase(`sp-p2-${seed}`, 3920, f - 140, 200, 3.0, 0.9);
+    this.addMoving(`sp-m1-${seed}`, 4840, f - 100, 175, 110, 50, 1.35, seed * 0.5);
+    this.boostPads.push(
+      { x: 340, y: f, w: 120, dir: 1, launchVx: 700, launchVy: -200 },
+      { x: 2300, y: f, w: 120, dir: 1, launchVx: 720, launchVy: -210 },
+      { x: 4380, y: f, w: 120, dir: 1, launchVx: 720, launchVy: -180 },
+    );
+    this.addLaserGate(`sp-l1-${seed}`, 1440, f - 240, 18, 240, 3.1, 0.2, 0.85, 0.9, 15);
+    this.addLaserGate(`sp-l2-${seed}`, 3420, f - 250, 18, 250, 3.0, 1.0, 0.85, 0.9, 16);
+    this.addBouncePad(740, f, 58, -880);
+    this.addBouncePad(2720, f, 58, -880);
   }
 
   private getZoneDisplayInfo(archetype: ZoneArchetype): { name: string; subtitle: string; tintColor: string } {

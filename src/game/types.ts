@@ -146,8 +146,13 @@ export type GamePhase =
   | 'ending'
   | 'gameover';
 
+export type WorldId = 'cyber' | 'sky' | 'ocean' | 'space';
+
+export const WORLD_ORDER: readonly WorldId[] = ['cyber', 'sky', 'ocean', 'space'];
+
 export type StageId =
   | 'intro'
+  // World 1: Cyber City (9 stages)
   | 'magma'
   | 'cryo'
   | 'volt'
@@ -156,7 +161,37 @@ export type StageId =
   | 'solar'
   | 'hydro'
   | 'phantom'
-  | 'final';
+  | 'final'
+  // World 2: Sky Archipelago (9 stages)
+  | 'sky_clouds'
+  | 'sky_wind'
+  | 'sky_airship'
+  | 'sky_thunder'
+  | 'sky_spire'
+  | 'sky_rainbow'
+  | 'sky_dive'
+  | 'sky_aurora'
+  | 'sky_final'
+  // World 3: Deep Ocean Realm (9 stages)
+  | 'ocean_coral'
+  | 'ocean_ruins'
+  | 'ocean_vortex'
+  | 'ocean_kelp'
+  | 'ocean_rise'
+  | 'ocean_vent'
+  | 'ocean_trench'
+  | 'ocean_wreck'
+  | 'ocean_final'
+  // World 4: Galactic Frontier (9 stages)
+  | 'space_orbit'
+  | 'space_asteroid'
+  | 'space_lunar'
+  | 'space_nebula'
+  | 'space_elevator'
+  | 'space_dyson'
+  | 'space_singularity'
+  | 'space_warp'
+  | 'space_final';
 
 export type BossArchetype =
   | 'recon_titan'
@@ -382,6 +417,8 @@ export interface GameSnapshot {
   introCleared: boolean;
   finalUnlocked: boolean;
   stageSelectCursor: number;
+  selectedWorldId?: WorldId;
+  unlockedWorlds?: WorldId[];
   activeDialogue: ActiveDialogueState | null;
   radioComms: RadioCommsState | null;
   finalCleared?: boolean;
@@ -742,6 +779,8 @@ export interface RenderContextData {
   introCleared: boolean;
   finalUnlocked: boolean;
   stageSelectCursor: number;
+  selectedWorldId?: WorldId;
+  unlockedWorlds?: WorldId[];
   activeDialogue: ActiveDialogueState | null;
   radioComms: RadioCommsState | null;
   finalCleared?: boolean;
@@ -786,6 +825,7 @@ export interface GameDebugHandle {
   lockAllWeapons: () => void;
   equipWeapon: (playerId: number, id: WeaponId | null) => void;
   selectStage: (id: StageId) => void;
+  selectWorld?: (worldId: WorldId) => void;
   unlockAllStages: () => void;
   skipDialogue: () => void;
   killBoss: () => void;

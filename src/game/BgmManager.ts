@@ -4,6 +4,9 @@ export type BgmTrackId =
   | 'stage_cyber'
   | 'stage_heat'
   | 'stage_cool'
+  | 'stage_sky'
+  | 'stage_ocean'
+  | 'stage_space'
   | 'boss'
   | 'final_boss'
   | 'final_boss_p2'
@@ -17,6 +20,9 @@ export const BGM_TRACK_LABELS: Record<BgmTrackId, string> = {
   stage_cyber: 'NEO ARCADIA DRIVE',
   stage_heat: 'BLAZING SECTOR',
   stage_cool: 'FROST & ABYSS',
+  stage_sky: 'SKY ARCHIPELAGO',
+  stage_ocean: 'ABYSSAL CURRENT',
+  stage_space: 'COSMIC FRONTIER',
   boss: 'BOSS ENCOUNTER',
   final_boss: 'OMEGA SOVEREIGN',
   final_boss_p2: 'OMEGA OVERDRIVE',
@@ -263,6 +269,126 @@ const TRACKS: Record<BgmTrackId, TrackPattern> = {
     padGain: 0.14,
     drumGain: 0.34,
     leadType: 'triangle',
+    arpType: 'triangle',
+    loop: true,
+  },
+
+  // Uplifting soaring major-key sky archipelago anthem (C -> G -> Am -> F)
+  stage_sky: {
+    bpm: 146,
+    steps: 32,
+    lead: [
+      72, null, 76, 79, 81, null, 79, 76,
+      74, null, 71, null, 74, null, 79, null,
+      76, null, 79, 81, 84, null, 81, 79,
+      77, null, 74, null, 72, null, null, null,
+    ],
+    arp: [
+      60, 64, 67, 72, 60, 64, 67, 72,
+      55, 59, 62, 67, 55, 59, 62, 67,
+      57, 60, 64, 69, 57, 60, 64, 69,
+      53, 57, 60, 65, 53, 57, 60, 65,
+    ],
+    bass: [
+      48, 48, null, 48, 52, null, 55, null,
+      43, 43, null, 43, 47, null, 50, null,
+      45, 45, null, 45, 48, null, 52, null,
+      41, 41, null, 41, 45, null, 48, null,
+    ],
+    pads: [
+      [60, 64, 67],
+      [55, 59, 62],
+      [57, 60, 64],
+      [53, 57, 60],
+    ],
+    padInterval: 8,
+    drums: 'K.H.S.O.K.KHS.H.K.H.S.O.K.H.S.O.',
+    leadGain: 0.21,
+    arpGain: 0.13,
+    bassGain: 0.25,
+    padGain: 0.14,
+    drumGain: 0.31,
+    leadType: 'sawtooth',
+    arpType: 'triangle',
+    loop: true,
+  },
+
+  // Flowing aquatic minor groove (Dm -> Bb -> C -> Am)
+  stage_ocean: {
+    bpm: 126,
+    steps: 32,
+    lead: [
+      62, null, null, 65, 69, null, 67, null,
+      65, null, 62, null, 58, null, null, null,
+      60, null, null, 64, 67, null, 69, null,
+      67, null, 64, null, 60, null, 62, null,
+    ],
+    arp: [
+      50, 53, 57, 62, 57, 53, 50, 53,
+      46, 50, 53, 58, 53, 50, 46, 50,
+      48, 52, 55, 60, 55, 52, 48, 52,
+      45, 48, 52, 57, 52, 48, 45, 48,
+    ],
+    bass: [
+      38, null, 38, null, 50, null, 45, null,
+      34, null, 34, null, 46, null, 41, null,
+      36, null, 36, null, 48, null, 43, null,
+      33, null, 33, null, 45, null, 40, null,
+    ],
+    pads: [
+      [50, 53, 57],
+      [46, 50, 53],
+      [48, 52, 55],
+      [45, 48, 52],
+    ],
+    padInterval: 8,
+    drums: 'K..H..S.K..H..S.K..H..S.K.KH.OS.',
+    leadGain: 0.21,
+    arpGain: 0.14,
+    bassGain: 0.28,
+    padGain: 0.16,
+    drumGain: 0.29,
+    leadType: 'triangle',
+    arpType: 'sine',
+    loop: true,
+  },
+
+  // Sweeping galactic frontier synthwave (Em -> G -> D -> C)
+  stage_space: {
+    bpm: 138,
+    steps: 32,
+    lead: [
+      64, null, 71, null, 74, null, 76, null,
+      79, null, 76, null, 74, null, 71, null,
+      74, null, 78, null, 81, null, 78, null,
+      76, null, 72, null, 71, null, 67, null,
+    ],
+    arp: [
+      52, 55, 59, 64, 67, 64, 59, 55,
+      55, 59, 62, 67, 71, 67, 62, 59,
+      50, 54, 57, 62, 66, 62, 57, 54,
+      48, 52, 55, 60, 64, 60, 55, 52,
+    ],
+    bass: [
+      40, null, 40, 52, 40, null, 40, 47,
+      43, null, 43, 55, 43, null, 43, 50,
+      38, null, 38, 50, 38, null, 38, 45,
+      36, null, 36, 48, 36, null, 36, 43,
+    ],
+    pads: [
+      [52, 55, 59],
+      [55, 59, 62],
+      [50, 54, 57],
+      [48, 52, 55],
+    ],
+    padInterval: 8,
+    drums: 'K.H.S.H.K.KHS.O.K.H.S.H.K.KHS.OH',
+    leadGain: 0.22,
+    arpGain: 0.14,
+    bassGain: 0.28,
+    padGain: 0.15,
+    drumGain: 0.34,
+    leadType: 'sawtooth',
     arpType: 'triangle',
     loop: true,
   },

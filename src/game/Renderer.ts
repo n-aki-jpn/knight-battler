@@ -37,9 +37,10 @@ import {
   WeaponBannerState,
   WeaponId,
   WeaponPickupState,
+  WORLD_ORDER,
 } from './types';
 import { BOSS_WEAPONS } from './Weapons';
-import { GRID_STAGE_ORDER, getStageConfig } from './StagesCatalog';
+import { getStageConfig, getWorldEightIds, getWorldFinalId, getWorldGrid, getWorldMeta } from './StagesCatalog';
 
 export interface EnemyRenderData {
   id: number;
@@ -1344,6 +1345,19 @@ export class Renderer {
     stageId: StageId,
     theme?: StageTheme,
   ): void {
+    const cfg = getStageConfig(stageId);
+    if (cfg.worldId === 'sky') {
+      this.renderSkyWorldBg(ctx, w, h, camX, camY, time, theme);
+      return;
+    }
+    if (cfg.worldId === 'ocean') {
+      this.renderOceanWorldBg(ctx, w, h, camX, camY, time, theme);
+      return;
+    }
+    if (cfg.worldId === 'space') {
+      this.renderSpaceWorldBg(ctx, w, h, camX, camY, time, theme);
+      return;
+    }
     switch (stageId) {
       case 'magma':
         this.renderMagmaBg(ctx, w, h, camX, camY, time);
@@ -1376,6 +1390,209 @@ export class Renderer {
       default:
         this.renderCyberCityBackground(ctx, w, h, camX, camY, time, theme);
         return;
+    }
+  }
+
+  /** World 2: Sunlit Sky Archipelago — clouds, floating islands, golden sun rays & airships */
+  private renderSkyWorldBg(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    camX: number,
+    camY: number,
+    time: number,
+    theme?: StageTheme,
+  ): void {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, theme?.skyTop ?? '#164d88');
+    g.addColorStop(0.55, theme?.skyMid ?? '#469ad8');
+    g.addColorStop(1, theme?.skyBot ?? '#f8d29c');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    // Radiant sky sun & soft volumetric rays
+    const sunX = w * 0.76 - ((camX * 0.02) % (w * 0.5));
+    const sunY = h * 0.22;
+    const sunGlow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 150);
+    sunGlow.addColorStop(0, 'rgba(255, 250, 220, 0.92)');
+    sunGlow.addColorStop(0.3, 'rgba(255, 225, 145, 0.36)');
+    sunGlow.addColorStop(1, 'rgba(255, 210, 120, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 150, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Distant floating islands (slow parallax)
+    const islSpan = 260;
+    const islOff = -((camX * 0.09) % islSpan);
+    for (let x = islOff - islSpan; x < w + islSpan; x += islSpan) {
+      const idx = Math.floor((x - islOff + camX * 0.09) / islSpan);
+      const iy = h * 0.44 + Math.sin(idx * 1.9) * 34 - ((camY * 0.04) % 40);
+      ctx.fillStyle = 'rgba(28, 52, 84, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(x + 20, iy);
+      ctx.lineTo(x + 120, iy);
+      ctx.lineTo(x + 92, iy + 36);
+      ctx.lineTo(x + 68, iy + 52);
+      ctx.lineTo(x + 42, iy + 28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(130, 220, 150, 0.35)';
+      ctx.fillRect(x + 24, iy - 4, 92, 5);
+    }
+
+    // Layered drifting clouds
+    for (let layer = 0; layer < 2; layer++) {
+      const span = layer === 0 ? 220 : 180;
+      const spd = layer === 0 ? 10 : 22;
+      const px = layer === 0 ? 0.14 : 0.28;
+      const off = -(((camX * px + time * spd) % span) + span) % span;
+      ctx.fillStyle = layer === 0 ? 'rgba(255, 250, 240, 0.26)' : 'rgba(255, 255, 255, 0.38)';
+      for (let x = off - span; x < w + span; x += span) {
+        const cy = (layer === 0 ? h * 0.62 : h * 0.80) + Math.sin(x * 0.02 + layer) * 14;
+        ctx.beginPath();
+        ctx.ellipse(x + 50, cy, 58, 16, 0, 0, Math.PI * 2);
+        ctx.ellipse(x + 90, cy - 8, 42, 18, 0, 0, Math.PI * 2);
+        ctx.ellipse(x + 125, cy + 2, 46, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Tiny distant skyship silhouette
+    const sx = w - (((time * 18 + camX * 0.05) % (w + 180)) - 90);
+    const sy = h * 0.30 + Math.sin(time * 1.4) * 6;
+    ctx.fillStyle = 'rgba(26, 42, 70, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 34, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(sx - 12, sy + 11, 24, 6);
+  }
+
+  /** World 3: Deep Ocean Realm — caustic light shafts, rising bubble streams & coral silhouettes */
+  private renderOceanWorldBg(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    camX: number,
+    camY: number,
+    time: number,
+    theme?: StageTheme,
+  ): void {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, theme?.skyTop ?? '#042a46');
+    g.addColorStop(0.55, theme?.skyMid ?? '#0b5878');
+    g.addColorStop(1, theme?.skyBot ?? '#1692a6');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    // Swaying diagonal sunlight caustic shafts from the surface
+    ctx.save();
+    for (let i = 0; i < 6; i++) {
+      const bx = ((i * 170 - camX * 0.08) % (w + 220) + (w + 220)) % (w + 220) - 110;
+      const sway = Math.sin(time * 0.7 + i * 1.3) * 28;
+      const shaft = ctx.createLinearGradient(bx + sway, 0, bx - 40, h);
+      shaft.addColorStop(0, 'rgba(130, 245, 255, 0.16)');
+      shaft.addColorStop(1, 'rgba(40, 180, 220, 0)');
+      ctx.fillStyle = shaft;
+      ctx.beginPath();
+      ctx.moveTo(bx + sway - 24, 0);
+      ctx.lineTo(bx + sway + 34, 0);
+      ctx.lineTo(bx - 18, h);
+      ctx.lineTo(bx - 88, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Distant swaying kelp / coral silhouettes along ocean floor
+    const span = 120;
+    const off = -((camX * 0.18) % span);
+    ctx.fillStyle = 'rgba(4, 24, 38, 0.52)';
+    for (let x = off - span; x < w + span; x += span) {
+      const idx = Math.floor((x - off + camX * 0.18) / span);
+      const sway = Math.sin(time * 1.6 + idx) * 10;
+      const kh = 80 + ((idx * 37) % 60);
+      ctx.beginPath();
+      ctx.moveTo(x + 20, h);
+      ctx.quadraticCurveTo(x + 20 + sway, h - kh * 0.5, x + 32 + sway * 1.4, h - kh);
+      ctx.quadraticCurveTo(x + 42 + sway, h - kh * 0.5, x + 44, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Rising bubble columns & bioluminescent motes
+    ctx.strokeStyle = 'rgba(180, 250, 255, 0.35)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 20; i++) {
+      const bx = ((i * 53 + Math.sin(time + i) * 14 - camX * 0.25) % w + w) % w;
+      const by = ((h - ((time * (28 + (i % 5) * 8) + i * 47 + camY * 0.2) % h)) % h + h) % h;
+      const r = 2 + (i % 4) * 1.3;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /** World 4: Galactic Frontier — twinkling parallax stars, nebula clouds, ringed planet & meteors */
+  private renderSpaceWorldBg(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    camX: number,
+    camY: number,
+    time: number,
+    theme?: StageTheme,
+  ): void {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, theme?.skyTop ?? '#03030c');
+    g.addColorStop(0.55, theme?.skyMid ?? '#0e0a2c');
+    g.addColorStop(1, theme?.skyBot ?? '#241046');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    // Swirling nebula glows
+    const nx1 = w * 0.32 - ((camX * 0.03) % 180);
+    const neb1 = ctx.createRadialGradient(nx1, h * 0.34, 10, nx1, h * 0.34, 210);
+    neb1.addColorStop(0, `${theme?.accentColor ?? '#a878ff'}2e`);
+    neb1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = neb1;
+    ctx.beginPath();
+    ctx.arc(nx1, h * 0.34, 210, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Giant ringed planet in the far horizon
+    const px = w * 0.74 - ((camX * 0.025) % 160);
+    const py = h * 0.36;
+    const pr = 56;
+    const pGrad = ctx.createRadialGradient(px - 18, py - 18, 6, px, py, pr);
+    pGrad.addColorStop(0, '#f0d8ff');
+    pGrad.addColorStop(0.5, theme?.accentColor ?? '#7c48d8');
+    pGrad.addColorStop(1, '#120826');
+    ctx.fillStyle = pGrad;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-0.24);
+    ctx.strokeStyle = 'rgba(225, 205, 255, 0.38)';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, pr * 1.85, pr * 0.34, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Multi-layer parallax twinkling starfield
+    for (let i = 0; i < 64; i++) {
+      const layer = i % 3;
+      const parallax = layer === 0 ? 0.05 : layer === 1 ? 0.12 : 0.22;
+      const sx = (((i * 97.3) - camX * parallax) % w + w) % w;
+      const sy = (((i * 53.7) - camY * parallax * 0.6) % h + h) % h;
+      const tw = 0.45 + 0.55 * Math.sin(time * (2.0 + layer) + i * 1.7);
+      ctx.fillStyle = `rgba(235, 244, 255, ${tw * (layer === 2 ? 0.95 : 0.65)})`;
+      const sz = layer === 2 ? 2.1 : 1.3;
+      ctx.fillRect(sx, sy, sz, sz);
     }
   }
 
@@ -5698,21 +5915,27 @@ export class Renderer {
   private renderStageSelect(ctx: CanvasRenderingContext2D, data: RenderContextData): void {
     this.renderHangarBackground(ctx, data.time);
 
-    const eightClearedCount = data.clearedStages.filter((id) => id !== 'intro' && id !== 'final').length;
-    const selectedStageId = GRID_STAGE_ORDER[Math.max(0, Math.min(8, data.stageSelectCursor))];
+    const worldId = data.selectedWorldId ?? 'cyber';
+    const worldMeta = getWorldMeta(worldId);
+    const gridOrder = getWorldGrid(worldId);
+    const eightIds = getWorldEightIds(worldId);
+    const finalId = getWorldFinalId(worldId);
+    const unlockedWorlds = new Set(data.unlockedWorlds ?? ['cyber']);
+    const eightClearedCount = data.clearedStages.filter((id) => eightIds.includes(id)).length;
+    const selectedStageId = gridOrder[Math.max(0, Math.min(8, data.stageSelectCursor))];
     const selectedCfg = getStageConfig(selectedStageId);
 
     // Header
     ctx.save();
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.font = '900 22px "Segoe UI", system-ui, sans-serif';
+    ctx.font = '900 20px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#eefaff';
-    ctx.fillText('SECTOR SELECT', 28, 34);
+    ctx.fillText(`SECTOR SELECT  //  ${worldMeta.title}`, 28, 26);
 
-    ctx.font = 'bold 10px "Consolas", "Courier New", monospace';
-    ctx.fillStyle = '#00f0ff';
-    ctx.fillText('TACTICAL OPERATION MAP  //  WASD / ARROWS / CLICK', 28, 56);
+    ctx.font = 'bold 9px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = worldMeta.accentColor;
+    ctx.fillText('WORLD: [Q/E] or [L/R] or CLICK TAB   //   STAGE: WASD / ARROWS / CLICK', 28, 41);
 
     // Nodes Cleared Counter badge + Upgrades Counter chip
     const cntW = 190;
@@ -5721,47 +5944,86 @@ export class Renderer {
     const upW = 122;
     const upX = cntX - upW - 10;
     ctx.fillStyle = 'rgba(6, 20, 40, 0.86)';
-    this.roundRect(ctx, upX, 20, upW, 38, 7);
+    this.roundRect(ctx, upX, 12, upW, 30, 6);
     ctx.fill();
     ctx.strokeStyle = upCount === 4 ? '#ffd838' : 'rgba(56, 232, 255, 0.55)';
     ctx.lineWidth = 1.4;
-    this.roundRect(ctx, upX + 0.5, 20.5, upW - 1, 37, 7);
+    this.roundRect(ctx, upX + 0.5, 12.5, upW - 1, 29, 6);
     ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.font = 'bold 11px "Consolas", "Courier New", monospace';
+    ctx.font = 'bold 10.5px "Consolas", "Courier New", monospace';
     ctx.fillStyle = upCount === 4 ? '#ffd838' : '#7ef8ff';
-    ctx.fillText(`UPGRADES: ${upCount}/4`, upX + upW * 0.5, 39);
+    ctx.fillText(`UPGRADES: ${upCount}/4`, upX + upW * 0.5, 27);
 
     ctx.fillStyle = data.finalUnlocked ? 'rgba(48, 12, 32, 0.88)' : 'rgba(6, 18, 38, 0.86)';
-    this.roundRect(ctx, cntX, 20, cntW, 38, 7);
+    this.roundRect(ctx, cntX, 12, cntW, 30, 6);
     ctx.fill();
-    ctx.strokeStyle = data.finalUnlocked ? '#ff3878' : 'rgba(0, 240, 255, 0.65)';
+    ctx.strokeStyle = data.finalUnlocked ? worldMeta.accentColor : 'rgba(0, 240, 255, 0.65)';
     ctx.lineWidth = 1.5;
-    this.roundRect(ctx, cntX + 0.5, 20.5, cntW - 1, 37, 7);
+    this.roundRect(ctx, cntX + 0.5, 12.5, cntW - 1, 29, 6);
     ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.font = 'bold 12px "Consolas", "Courier New", monospace';
+    ctx.font = 'bold 10.5px "Consolas", "Courier New", monospace';
     ctx.fillStyle = data.finalUnlocked ? '#ffd860' : '#10ffb0';
     ctx.fillText(
-      data.finalUnlocked ? 'OMEGA CITADEL UNLOCKED' : `${eightClearedCount}/8 NODES CLEARED`,
+      data.finalUnlocked ? `${getStageConfig(finalId).code} UNLOCKED` : `${eightClearedCount}/8 NODES CLEARED`,
       cntX + cntW * 0.5,
-      39,
+      27,
     );
+
+    // 4-World Tab Bar (y = 50..74, x = 28 + idx * 188, w = 180)
+    for (let i = 0; i < WORLD_ORDER.length; i++) {
+      const wid = WORLD_ORDER[i];
+      const wm = getWorldMeta(wid);
+      const tx = 28 + i * 188;
+      const ty = 50;
+      const tw = 180;
+      const th = 24;
+      const isActive = wid === worldId;
+      const isUnlocked = unlockedWorlds.has(wid);
+      const isCleared = data.clearedStages.includes(wm.finalId);
+
+      ctx.fillStyle = isActive
+        ? 'rgba(14, 34, 62, 0.96)'
+        : isUnlocked
+          ? 'rgba(6, 16, 34, 0.84)'
+          : 'rgba(10, 12, 22, 0.72)';
+      this.roundRect(ctx, tx, ty, tw, th, 5);
+      ctx.fill();
+      ctx.strokeStyle = isActive
+        ? wm.accentColor
+        : isUnlocked
+          ? `${wm.accentColor}66`
+          : 'rgba(120, 130, 150, 0.28)';
+      ctx.lineWidth = isActive ? 2.0 : 1.0;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = isActive ? '900 10.5px "Segoe UI", system-ui, sans-serif' : 'bold 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = isActive ? '#ffffff' : isUnlocked ? '#b8d8f0' : '#6c7a90';
+      const label = !isUnlocked
+        ? `🔒 ${wm.shortTitle}`
+        : isCleared
+          ? `${wm.shortTitle} ★`
+          : wm.shortTitle;
+      ctx.fillText(label, tx + tw * 0.5, ty + th * 0.5 + 0.5);
+    }
     ctx.restore();
 
-    // 3x3 Stage Grid — exact click rects matching @combat-eng (#64)
-    for (let i = 0; i < GRID_STAGE_ORDER.length; i++) {
-      const stageId = GRID_STAGE_ORDER[i];
+    // 3x3 Stage Grid — exact click rects matching GameEngine (y = 82 + row * 100, h = 90)
+    for (let i = 0; i < gridOrder.length; i++) {
+      const stageId = gridOrder[i];
       const cfg = getStageConfig(stageId);
       const col = i % 3;
       const row = Math.floor(i / 3);
       const x = 28 + col * 162;
-      const y = 76 + row * 104;
+      const y = 82 + row * 100;
       const w = 148;
-      const h = 92;
+      const h = 90;
       const isSelected = i === data.stageSelectCursor;
-      const isFinal = stageId === 'final';
+      const isFinal = stageId === finalId;
       const isHiddenFinal = isFinal && !data.finalUnlocked;
       const isCleared = data.clearedStages.includes(stageId);
 
@@ -5952,12 +6214,12 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Right Detail Card: x=520, y=76, w=252, h=300
+    // Right Detail Card: x=520, y=82, w=252, h=294
     const dx = 520;
-    const dy = 76;
+    const dy = 82;
     const dw = 252;
-    const dh = 300;
-    const selLocked = selectedStageId === 'final' && !data.finalUnlocked;
+    const dh = 294;
+    const selLocked = selectedStageId === finalId && !data.finalUnlocked;
     const selCleared = data.clearedStages.includes(selectedStageId);
 
     ctx.save();
