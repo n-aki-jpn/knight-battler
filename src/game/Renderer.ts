@@ -156,6 +156,91 @@ interface AirPose {
 export class Renderer {
   private assetManager: AssetManager | null = null;
   private curAir: AirPose | null = null;
+  private vignetteCache = new Map<string, HTMLCanvasElement>();
+  private glowCache = new Map<string, HTMLCanvasElement>();
+  private skyGradCache = new Map<string, HTMLCanvasElement>();
+
+  private getVignetteCanvas(w: number, h: number): HTMLCanvasElement {
+    const rw = Math.max(1, Math.round(w));
+    const rh = Math.max(1, Math.round(h));
+    const key = `${rw}x${rh}`;
+    let c = this.vignetteCache.get(key);
+    if (c) return c;
+    if (this.vignetteCache.size >= 16) this.vignetteCache.clear();
+    c = document.createElement('canvas');
+    c.width = rw;
+    c.height = rh;
+    const gctx = c.getContext('2d');
+    if (gctx) {
+      const vigR0 = Math.max(0, rh * 0.35);
+      const vigR1 = Math.max(vigR0 + 1, Math.max(rw, rh) * 0.72);
+      const vig = gctx.createRadialGradient(rw * 0.5, rh * 0.48, vigR0, rw * 0.5, rh * 0.5, vigR1);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(2,6,18,0.42)');
+      gctx.fillStyle = vig;
+      gctx.fillRect(0, 0, rw, rh);
+    }
+    this.vignetteCache.set(key, c);
+    return c;
+  }
+
+  private drawRadialGlow(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    c0: string,
+    c1: string,
+    c2 = 'rgba(0,0,0,0)',
+    midStop = 0.5,
+  ): void {
+    if (radius <= 0.5) return;
+    const key = `${c0}|${c1}|${c2}|${midStop}`;
+    let tex = this.glowCache.get(key);
+    if (!tex) {
+      if (this.glowCache.size >= 96) this.glowCache.clear();
+      tex = document.createElement('canvas');
+      tex.width = 64;
+      tex.height = 64;
+      const gctx = tex.getContext('2d');
+      if (gctx) {
+        const g = gctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        g.addColorStop(0, c0);
+        g.addColorStop(midStop, c1);
+        g.addColorStop(1, c2);
+        gctx.fillStyle = g;
+        gctx.fillRect(0, 0, 64, 64);
+      }
+      this.glowCache.set(key, tex);
+    }
+    ctx.drawImage(tex, cx - radius, cy - radius, radius * 2, radius * 2);
+  }
+
+  private fillVerticalGradient(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    stops: ReadonlyArray<readonly [number, string]>,
+  ): void {
+    const rh = Math.max(1, Math.round(h));
+    const key = `${rh}:${stops.map((s) => `${s[0]}_${s[1]}`).join('|')}`;
+    let strip = this.skyGradCache.get(key);
+    if (!strip) {
+      if (this.skyGradCache.size >= 64) this.skyGradCache.clear();
+      strip = document.createElement('canvas');
+      strip.width = 1;
+      strip.height = rh;
+      const gctx = strip.getContext('2d');
+      if (gctx) {
+        const g = gctx.createLinearGradient(0, 0, 0, rh);
+        for (const [offset, color] of stops) g.addColorStop(offset, color);
+        gctx.fillStyle = g;
+        gctx.fillRect(0, 0, 1, rh);
+      }
+      this.skyGradCache.set(key, strip);
+    }
+    ctx.drawImage(strip, 0, 0, w, h);
+  }
 
   private computeAirPose(p: PlayerState, time: number): AirPose {
     let st = this.airState.get(p.id);
@@ -749,21 +834,14 @@ export class Renderer {
 
     ctx.restore();
 
-    // Subtle viewport vignette for depth
-    const vigR0 = Math.max(0, vp.screen.h * 0.35);
-    const vigR1 = Math.max(vigR0 + 1, Math.max(vp.screen.w, vp.screen.h) * 0.72);
-    const vig = ctx.createRadialGradient(
-      vp.screen.w * 0.5,
-      vp.screen.h * 0.48,
-      vigR0,
-      vp.screen.w * 0.5,
-      vp.screen.h * 0.5,
-      vigR1,
+    // Subtle viewport vignette (cached offscreen canvas)
+    ctx.drawImage(
+      this.getVignetteCanvas(vp.screen.w, vp.screen.h),
+      0,
+      0,
+      vp.screen.w,
+      vp.screen.h,
     );
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(2,6,18,0.42)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, vp.screen.w, vp.screen.h);
 
     ctx.restore();
   }
@@ -1414,24 +1492,16 @@ export class Renderer {
     time: number,
     theme?: StageTheme,
   ): void {
-    const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, theme?.skyTop ?? '#164d88');
-    g.addColorStop(0.55, theme?.skyMid ?? '#469ad8');
-    g.addColorStop(1, theme?.skyBot ?? '#f8d29c');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, theme?.skyTop ?? '#164d88'],
+      [0.55, theme?.skyMid ?? '#469ad8'],
+      [1, theme?.skyBot ?? '#f8d29c'],
+    ]);
 
     // Radiant sky sun & soft volumetric rays
     const sunX = w * 0.76 - ((camX * 0.02) % (w * 0.5));
     const sunY = h * 0.22;
-    const sunGlow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 150);
-    sunGlow.addColorStop(0, 'rgba(255, 250, 220, 0.92)');
-    sunGlow.addColorStop(0.3, 'rgba(255, 225, 145, 0.36)');
-    sunGlow.addColorStop(1, 'rgba(255, 210, 120, 0)');
-    ctx.fillStyle = sunGlow;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 150, 0, Math.PI * 2);
-    ctx.fill();
+    this.drawRadialGlow(ctx, sunX, sunY, 150, 'rgba(255, 250, 220, 0.92)', 'rgba(255, 225, 145, 0.36)', 'rgba(255, 210, 120, 0)', 0.3);
 
     // Distant floating islands (slow parallax)
     const islSpan = 260;
@@ -1489,12 +1559,11 @@ export class Renderer {
     time: number,
     theme?: StageTheme,
   ): void {
-    const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, theme?.skyTop ?? '#042a46');
-    g.addColorStop(0.55, theme?.skyMid ?? '#0b5878');
-    g.addColorStop(1, theme?.skyBot ?? '#1692a6');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, theme?.skyTop ?? '#042a46'],
+      [0.55, theme?.skyMid ?? '#0b5878'],
+      [1, theme?.skyBot ?? '#1692a6'],
+    ]);
 
     // Swaying diagonal sunlight caustic shafts from the surface
     ctx.save();
@@ -1554,22 +1623,15 @@ export class Renderer {
     time: number,
     theme?: StageTheme,
   ): void {
-    const g = ctx.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, theme?.skyTop ?? '#03030c');
-    g.addColorStop(0.55, theme?.skyMid ?? '#0e0a2c');
-    g.addColorStop(1, theme?.skyBot ?? '#241046');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, theme?.skyTop ?? '#03030c'],
+      [0.55, theme?.skyMid ?? '#0e0a2c'],
+      [1, theme?.skyBot ?? '#241046'],
+    ]);
 
     // Swirling nebula glows
     const nx1 = w * 0.32 - ((camX * 0.03) % 180);
-    const neb1 = ctx.createRadialGradient(nx1, h * 0.34, 10, nx1, h * 0.34, 210);
-    neb1.addColorStop(0, `${theme?.accentColor ?? '#a878ff'}2e`);
-    neb1.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = neb1;
-    ctx.beginPath();
-    ctx.arc(nx1, h * 0.34, 210, 0, Math.PI * 2);
-    ctx.fill();
+    this.drawRadialGlow(ctx, nx1, h * 0.34, 210, `${theme?.accentColor ?? '#a878ff'}2e`, `${theme?.accentColor ?? '#a878ff'}12`, 'rgba(0,0,0,0)', 0.45);
 
     // Giant ringed planet in the far horizon
     const px = w * 0.74 - ((camX * 0.025) % 160);
@@ -1616,13 +1678,12 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-24, Math.min(24, (270 - camY) * 0.06));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#140507');
-    sky.addColorStop(0.42, '#2d0c09');
-    sky.addColorStop(0.76, '#6e1c0a');
-    sky.addColorStop(1, '#d9480f');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#140507'],
+      [0.42, '#2d0c09'],
+      [0.76, '#6e1c0a'],
+      [1, '#d9480f'],
+    ]);
 
     // Distant volcanic cavern arches & glowing magma falls
     const archSpan = 260;
@@ -1704,13 +1765,12 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-22, Math.min(22, (270 - camY) * 0.06));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#041226');
-    sky.addColorStop(0.45, '#0a294d');
-    sky.addColorStop(0.8, '#164d75');
-    sky.addColorStop(1, '#317ea6');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#041226'],
+      [0.45, '#0a294d'],
+      [0.8, '#164d75'],
+      [1, '#317ea6'],
+    ]);
 
     // Northern aurora ribbons
     for (let a = 0; a < 3; a++) {
@@ -1798,13 +1858,12 @@ export class Renderer {
     const flashPhase = (time * 0.45) % 3.7;
     const lightningFlash = flashPhase < 0.08 ? 0.45 : flashPhase > 0.14 && flashPhase < 0.2 ? 0.26 : 0;
 
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#090918');
-    sky.addColorStop(0.5, '#191b3a');
-    sky.addColorStop(0.85, '#2b2f5c');
-    sky.addColorStop(1, '#3b3c68');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#090918'],
+      [0.5, '#191b3a'],
+      [0.85, '#2b2f5c'],
+      [1, '#3b3c68'],
+    ]);
 
     if (lightningFlash > 0) {
       ctx.fillStyle = `rgba(255, 248, 175, ${lightningFlash * 0.4})`;
@@ -1890,13 +1949,12 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-22, Math.min(22, (270 - camY) * 0.06));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#04120c');
-    sky.addColorStop(0.5, '#0a2b1c');
-    sky.addColorStop(0.85, '#134729');
-    sky.addColorStop(1, '#1e6935');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#04120c'],
+      [0.5, '#0a2b1c'],
+      [0.85, '#134729'],
+      [1, '#1e6935'],
+    ]);
 
     // Background industrial pipework
     ctx.fillStyle = '#0c1f16';
@@ -1966,12 +2024,11 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-22, Math.min(22, (270 - camY) * 0.05));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#040210');
-    sky.addColorStop(0.55, '#0e0728');
-    sky.addColorStop(1, '#22104a');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#040210'],
+      [0.55, '#0e0728'],
+      [1, '#22104a'],
+    ]);
 
     // Deep twinkling starfield
     const safeW = Math.max(1, w);
@@ -2047,13 +2104,12 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-20, Math.min(20, (270 - camY) * 0.05));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#2a1204');
-    sky.addColorStop(0.4, '#703208');
-    sky.addColorStop(0.76, '#cc6a14');
-    sky.addColorStop(1, '#ffb838');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#2a1204'],
+      [0.4, '#703208'],
+      [0.76, '#cc6a14'],
+      [1, '#ffb838'],
+    ]);
 
     // Blazing giant golden sun disc with radiating god-rays
     const sunX = w * 0.56 - (camX * 0.03) % 60;
@@ -2120,13 +2176,12 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-22, Math.min(22, (270 - camY) * 0.05));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#04304c');
-    sky.addColorStop(0.45, '#06203d');
-    sky.addColorStop(0.85, '#04142b');
-    sky.addColorStop(1, '#020b1a');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#04304c'],
+      [0.45, '#06203d'],
+      [0.85, '#04142b'],
+      [1, '#020b1a'],
+    ]);
 
     // Shimmering caustic sunbeams from ocean surface
     for (let i = 0; i < 6; i++) {
@@ -2195,12 +2250,11 @@ export class Renderer {
     time: number,
   ): void {
     const horizonY = h * 0.56 + Math.max(-18, Math.min(18, (270 - camY) * 0.05));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#020b0e');
-    sky.addColorStop(0.55, '#04222a');
-    sky.addColorStop(1, '#021216');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#020b0e'],
+      [0.55, '#04222a'],
+      [1, '#021216'],
+    ]);
 
     // Horizon neon glow bar
     const hGlow = ctx.createLinearGradient(0, horizonY - 24, 0, horizonY + 24);
@@ -2272,27 +2326,19 @@ export class Renderer {
     time: number,
   ): void {
     const py = Math.max(-20, Math.min(20, (270 - camY) * 0.05));
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#0c040c');
-    sky.addColorStop(0.46, '#260818');
-    sky.addColorStop(0.8, '#4a0f22');
-    sky.addColorStop(1, '#1a0710');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
+    this.fillVerticalGradient(ctx, w, h, [
+      [0, '#0c040c'],
+      [0.46, '#260818'],
+      [0.8, '#4a0f22'],
+      [1, '#1a0710'],
+    ]);
 
     // Colossal rotating crimson-gold sovereign halo rings
     const hx = w * 0.52;
     const hy = h * 0.38 + py;
     ctx.save();
     ctx.translate(hx, hy);
-    const haloGlow = ctx.createRadialGradient(0, 0, 24, 0, 0, 210);
-    haloGlow.addColorStop(0, 'rgba(255, 200, 90, 0.25)');
-    haloGlow.addColorStop(0.5, 'rgba(255, 40, 80, 0.16)');
-    haloGlow.addColorStop(1, 'rgba(255, 40, 80, 0)');
-    ctx.fillStyle = haloGlow;
-    ctx.beginPath();
-    ctx.arc(0, 0, 210, 0, Math.PI * 2);
-    ctx.fill();
+    this.drawRadialGlow(ctx, 0, 0, 210, 'rgba(255, 200, 90, 0.25)', 'rgba(255, 40, 80, 0.16)', 'rgba(255, 40, 80, 0)', 0.5);
 
     ctx.rotate(time * 0.18);
     ctx.strokeStyle = 'rgba(255, 210, 95, 0.45)';
@@ -3841,16 +3887,8 @@ export class Renderer {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(-halfW, -beamH * 0.22, p.width, beamH * 0.44);
 
-      // Pulsing muzzle sphere
-      const muzzleR = beamH * 0.85;
-      const mg = ctx.createRadialGradient(muzzleX, 0, 2, muzzleX, 0, muzzleR);
-      mg.addColorStop(0, '#ffffff');
-      mg.addColorStop(0.5, p.accentColor);
-      mg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = mg;
-      ctx.beginPath();
-      ctx.arc(muzzleX, 0, muzzleR, 0, Math.PI * 2);
-      ctx.fill();
+      // Pulsing muzzle sphere (cached glow stamp)
+      this.drawRadialGlow(ctx, muzzleX, 0, beamH * 0.85, '#ffffff', p.accentColor, 'rgba(0,0,0,0)', 0.5);
 
       // Speed streaks along beam
       ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
@@ -3894,14 +3932,7 @@ export class Renderer {
       const isCharged = p.kind === 'axel_charge';
       ctx.scale(p.facing, 1);
       const glowR = isCharged ? 22 : 13;
-      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, glowR);
-      glow.addColorStop(0, '#ffffff');
-      glow.addColorStop(0.45, p.accentColor);
-      glow.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.ellipse(-2, 0, p.width * 0.72, p.height * 0.95, 0, 0, Math.PI * 2);
-      ctx.fill();
+      this.drawRadialGlow(ctx, 0, 0, glowR, '#ffffff', p.accentColor, 'rgba(0,0,0,0)', 0.45);
 
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -3927,14 +3958,7 @@ export class Renderer {
 
     if (p.kind === 'iris_homing') {
       const pulse = 1 + 0.18 * Math.sin(time * 40 + p.id);
-      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 16 * pulse);
-      glow.addColorStop(0, '#ffffff');
-      glow.addColorStop(0.45, p.accentColor);
-      glow.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(0, 0, 16 * pulse, 0, Math.PI * 2);
-      ctx.fill();
+      this.drawRadialGlow(ctx, 0, 0, 16 * pulse, '#ffffff', p.accentColor, 'rgba(0,0,0,0)', 0.45);
 
       // Core diamond bolt
       ctx.fillStyle = '#ffffff';
@@ -4633,14 +4657,7 @@ export class Renderer {
       ctx.stroke();
     } else if (sp.kind === 'muzzle') {
       const r = Math.max(0.5, sp.size * t);
-      const mg = ctx.createRadialGradient(sp.x, sp.y, Math.min(1, r * 0.5), sp.x, sp.y, r);
-      mg.addColorStop(0, '#ffffff');
-      mg.addColorStop(0.5, sp.color);
-      mg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = mg;
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
-      ctx.fill();
+      this.drawRadialGlow(ctx, sp.x, sp.y, r, '#ffffff', sp.color, 'rgba(0,0,0,0)', 0.5);
     } else {
       ctx.fillStyle = sp.color;
       ctx.beginPath();
@@ -4691,14 +4708,7 @@ export class Renderer {
           : this.assetManager?.getDarkSprite(heroAsset)
         : null;
       const tAnim = e.animTime ?? time;
-      const aura = ctx.createRadialGradient(0, -32, 6, 0, -32, 46);
-      aura.addColorStop(0, 'rgba(255, 32, 88, 0.42)');
-      aura.addColorStop(0.55, 'rgba(130, 32, 200, 0.25)');
-      aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = aura;
-      ctx.beginPath();
-      ctx.arc(0, -32, 46, 0, Math.PI * 2);
-      ctx.fill();
+      this.drawRadialGlow(ctx, 0, -32, 46, 'rgba(255, 32, 88, 0.42)', 'rgba(130, 32, 200, 0.25)', 'rgba(0, 0, 0, 0)', 0.55);
 
       if (darkSprite) {
         const targetH = 62;
@@ -4797,13 +4807,7 @@ export class Renderer {
       const windup = e.chargeState === 'windup';
       const dash = e.chargeState === 'dash';
       if (windup || dash) {
-        const g = ctx.createRadialGradient(0, -24, 4, 0, -24, 34);
-        g.addColorStop(0, windup ? 'rgba(255, 220, 60, 0.5)' : 'rgba(255, 120, 30, 0.5)');
-        g.addColorStop(1, 'rgba(255, 120, 0, 0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(0, -24, 34, 0, Math.PI * 2);
-        ctx.fill();
+        this.drawRadialGlow(ctx, 0, -24, 34, windup ? 'rgba(255, 220, 60, 0.5)' : 'rgba(255, 120, 30, 0.5)', windup ? 'rgba(255, 200, 40, 0.22)' : 'rgba(255, 110, 20, 0.22)', 'rgba(255, 120, 0, 0)', 0.5);
       }
       ctx.fillStyle = dash ? '#ff7820' : '#4a2824';
       this.roundRect(ctx, -18, -42, 36, 40, 6);
@@ -4844,21 +4848,9 @@ export class Renderer {
       if (e.kind === 'boss' && bossArch === 'omega' && (e.phase === 2 || e.enraged)) {
         this.drawOmegaAwakenedAura(ctx, tAnim, -targetH * 0.56);
       } else if (e.kind === 'boss' && bossArch === 'recon_titan') {
-        const aura = ctx.createRadialGradient(0, -targetH * 0.52, 16, 0, -targetH * 0.52, 82);
-        aura.addColorStop(0, 'rgba(0, 210, 255, 0.28)');
-        aura.addColorStop(1, 'rgba(0, 210, 255, 0)');
-        ctx.fillStyle = aura;
-        ctx.beginPath();
-        ctx.arc(0, -targetH * 0.52, 82, 0, Math.PI * 2);
-        ctx.fill();
+        this.drawRadialGlow(ctx, 0, -targetH * 0.52, 82, 'rgba(0, 210, 255, 0.28)', 'rgba(0, 190, 240, 0.14)', 'rgba(0, 210, 255, 0)', 0.5);
       } else if (e.kind === 'boss' && e.enraged) {
-        const aura = ctx.createRadialGradient(0, -targetH * 0.5, 16, 0, -targetH * 0.5, 86);
-        aura.addColorStop(0, 'rgba(255, 40, 75, 0.36)');
-        aura.addColorStop(1, 'rgba(255, 40, 75, 0)');
-        ctx.fillStyle = aura;
-        ctx.beginPath();
-        ctx.arc(0, -targetH * 0.5, 86, 0, Math.PI * 2);
-        ctx.fill();
+        this.drawRadialGlow(ctx, 0, -targetH * 0.5, 86, 'rgba(255, 40, 75, 0.36)', 'rgba(255, 40, 75, 0.16)', 'rgba(255, 40, 75, 0)', 0.5);
       }
 
       const bobY =

@@ -206,6 +206,7 @@ export type NetPickupTuple = [number, number, number, number, number, number];
 export type NetWarpTuple = [number, number, string, number, number, number];
 
 export interface NetPackedState {
+  d?: 1;
   p: number;
   s: StageId;
   w: number;
@@ -217,9 +218,12 @@ export interface NetPackedState {
   lb?: LinkBurstState;
   wp?: WeaponPickupState;
   cr?: number;
-  pl: NetPlayerTuple[];
-  en: NetEnemyTuple[];
-  pr: NetProjectileTuple[];
+  pl?: NetPlayerTuple[];
+  plr?: number[];
+  en?: NetEnemyTuple[];
+  enr?: number[];
+  pr?: NetProjectileTuple[];
+  prr?: number[];
   sa?: NetSlashArcTuple[];
   pk?: NetPickupTuple[];
   wf?: NetWarpTuple[];
@@ -555,13 +559,14 @@ export class CoopClient {
     });
   }
 
-  public sendState(snapshot: NetPackedState): void {
-    if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    if (this.ws.bufferedAmount > 65536) return;
+  public sendState(snapshot: NetPackedState): boolean {
+    if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (this.ws.bufferedAmount > 65536) return false;
     try {
       this.ws.send(JSON.stringify({ type: 'state', data: snapshot }));
+      return true;
     } catch {
-      // ignore transient send error
+      return false;
     }
   }
 

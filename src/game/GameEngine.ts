@@ -128,6 +128,12 @@ export class GameEngine {
   private guestProjectileTrails = new Map<number, Array<{ x: number; y: number }>>();
   private lastSentMetaKey = '';
   private guestUpgrades: UpgradeId[] = [];
+  private needsFullSnapshot = true;
+  private keyframeTimer = 0;
+  private lastSentStageId: StageId | null = null;
+  private lastSentPlayers = new Map<number, string>();
+  private lastSentEnemies = new Map<number, string>();
+  private lastSentProjectiles = new Map<number, string>();
 
   private players: Player[] = [];
   private warpEffects: WarpEffect[] = [];
@@ -393,11 +399,31 @@ export class GameEngine {
     }
   }
 
+  private resetDeltaCache(): void {
+    this.lastSentPlayers.clear();
+    this.lastSentEnemies.clear();
+    this.lastSentProjectiles.clear();
+    this.lastSentStageId = null;
+    this.needsFullSnapshot = true;
+    this.keyframeTimer = 0;
+  }
+
+  private sendHostState(forceFull = false): void {
+    if (!this.coop.isHost()) return;
+    const snap = this.buildWorldSnapshot(forceFull);
+    const ok = this.coop.sendState(snap);
+    if (!ok) {
+      // Drop detected (e.g. bufferedAmount backpressure) -> force full keyframe next tick
+      this.needsFullSnapshot = true;
+    }
+  }
+
   private handleOnlineStatus(status: OnlineStatus): void {
     if (!status.connected || status.role === 'offline') {
       this.input.clearAllRemoteInputs();
       this.pendingGuestInput = null;
       this.guestProjectileTrails.clear();
+      this.resetDeltaCache();
       this.camera.update(
         this.players,
         this.stage,
@@ -423,8 +449,9 @@ export class GameEngine {
           this.input.clearRemoteInput(s);
         }
       }
+      this.resetDeltaCache();
       this.syncOnlineMeta(true);
-      this.coop.sendState(this.buildWorldSnapshot());
+      this.sendHostState(true);
     }
 
     this.camera.update(
@@ -450,7 +477,7 @@ export class GameEngine {
       else if (msg.action === 'color_prev') this.cyclePlayerColor(slot, -1);
       else if (msg.action === 'color_next') this.cyclePlayerColor(slot, 1);
       this.syncOnlineMeta(true);
-      this.coop.sendState(this.buildWorldSnapshot());
+      this.sendHostState(true);
     }
   }
 
@@ -473,7 +500,30 @@ export class GameEngine {
     });
   }
 
-  private buildWorldSnapshot(): NetPackedState {
+  private diffTuples<T extends [number, ...unknown[]]>(
+    items: T[],
+    prevMap: Map<number, string>,
+  ): { updated: T[]; removed: number[]; nextMap: Map<number, string> } {
+    const nextMap = new Map<number, string>();
+    const updated: T[] = [];
+    for (const item of items) {
+      const id = item[0];
+      const sig = item.join(',');
+      nextMap.set(id, sig);
+      if (prevMap.get(id) !== sig) {
+        updated.push(item);
+      }
+    }
+    const removed: number[] = [];
+    for (const id of prevMap.keys()) {
+      if (!nextMap.has(id)) {
+        removed.push(id);
+      }
+    }
+    return { updated, removed, nextMap };
+  }
+
+  private buildWorldSnapshot(forceFull = false): NetPackedState {
     const r1 = (n: number): number => Math.round(n * 10) / 10;
     const r2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -567,6 +617,13 @@ export class GameEngine {
       ];
     });
 
+    const isFull =
+      forceFull ||
+      this.needsFullSnapshot ||
+      this.lastSentStageId !== this.currentStageId ||
+      this.keyframeTimer >= 1.5 ||
+      this.phase !== 'playing';
+
     const out: NetPackedState = {
       p: idxOf(NET_PHASES, this.phase),
       s: this.currentStageId,
@@ -575,10 +632,33 @@ export class GameEngine {
       t: r1(this.stageTime),
       f: stateFlags,
       lg: r1(this.combat.getLinkGauge()),
-      pl,
-      en,
-      pr,
     };
+
+    if (isFull) {
+      out.pl = pl;
+      out.en = en;
+      out.pr = pr;
+      this.lastSentPlayers = this.diffTuples(pl, new Map()).nextMap;
+      this.lastSentEnemies = this.diffTuples(en, new Map()).nextMap;
+      this.lastSentProjectiles = this.diffTuples(pr, new Map()).nextMap;
+      this.lastSentStageId = this.currentStageId;
+      this.needsFullSnapshot = false;
+      this.keyframeTimer = 0;
+    } else {
+      out.d = 1;
+      const dp = this.diffTuples(pl, this.lastSentPlayers);
+      const de = this.diffTuples(en, this.lastSentEnemies);
+      const dpr = this.diffTuples(pr, this.lastSentProjectiles);
+      this.lastSentPlayers = dp.nextMap;
+      this.lastSentEnemies = de.nextMap;
+      this.lastSentProjectiles = dpr.nextMap;
+      if (dp.updated.length > 0) out.pl = dp.updated;
+      if (dp.removed.length > 0) out.plr = dp.removed;
+      if (de.updated.length > 0) out.en = de.updated;
+      if (de.removed.length > 0) out.enr = de.removed;
+      if (dpr.updated.length > 0) out.pr = dpr.updated;
+      if (dpr.removed.length > 0) out.prr = dpr.removed;
+    }
 
     if (this.enemies.bossWarningTimer > 0) out.bw = r1(this.enemies.bossWarningTimer);
     if (this.combat.linkBurst) out.lb = { ...this.combat.linkBurst };
@@ -699,12 +779,10 @@ export class GameEngine {
       kind: t[5] === 1 ? 'arrive' : 'depart',
     }));
 
-    // Sync players with light smoothing for sub-160px steps
-    while (this.players.length > snap.pl.length) {
-      this.players.pop();
-    }
-    for (let i = 0; i < snap.pl.length; i++) {
-      const sp = snap.pl[i];
+    const isDelta = snap.d === 1;
+
+    // Sync players (Full replaces list; Delta removes plr & upserts pl)
+    const applyPlayerTuple = (sp: NetPlayerTuple, target?: Player): Player => {
       const id = sp[0];
       const heroId = NET_HEROES[sp[1]] ?? 'ray';
       const colorIndex = sp[2];
@@ -713,24 +791,25 @@ export class GameEngine {
       const flags = sp[7];
       const weaponIdx = sp[11];
 
-      let p = this.players[i];
+      let p = target;
       if (!p) {
         p = new Player(id, heroId, x, y);
         p.applyUpgrades(this.guestUpgrades);
-        this.players.push(p);
-      }
-      if (p.heroId !== heroId) {
-        p.setHero(heroId);
-        p.applyUpgrades(this.guestUpgrades);
+      } else {
+        if (p.heroId !== heroId) {
+          p.setHero(heroId);
+          p.applyUpgrades(this.guestUpgrades);
+        }
+        if (p.colorIndex !== colorIndex) p.setColorIndex(colorIndex);
+        if (Math.hypot(x - p.x, y - p.y) > 160) {
+          p.x = x;
+          p.y = y;
+        } else {
+          p.x += (x - p.x) * 0.65;
+          p.y += (y - p.y) * 0.65;
+        }
       }
       if (p.colorIndex !== colorIndex) p.setColorIndex(colorIndex);
-      if (Math.hypot(x - p.x, y - p.y) > 160) {
-        p.x = x;
-        p.y = y;
-      } else {
-        p.x += (x - p.x) * 0.65;
-        p.y += (y - p.y) * 0.65;
-      }
       p.vx = sp[5];
       p.vy = sp[6];
       p.facing = (flags & (1 << 0)) !== 0 ? 1 : -1;
@@ -750,14 +829,32 @@ export class GameEngine {
       p.chargeTime = sp[19];
       p.warpCooldown = sp[20];
       p.warpStrikeTimer = sp[21];
+      return p;
+    };
+
+    if (!isDelta) {
+      const plList = snap.pl ?? [];
+      const prevById = new Map<number, Player>();
+      for (const p of this.players) prevById.set(p.id, p);
+      this.players = plList.map((sp) => applyPlayerTuple(sp, prevById.get(sp[0])));
+    } else {
+      if (snap.plr && snap.plr.length > 0) {
+        const drop = new Set(snap.plr);
+        this.players = this.players.filter((p) => !drop.has(p.id));
+      }
+      for (const sp of snap.pl ?? []) {
+        const idx = this.players.findIndex((p) => p.id === sp[0]);
+        if (idx >= 0) {
+          applyPlayerTuple(sp, this.players[idx]);
+        } else {
+          this.players.push(applyPlayerTuple(sp));
+          this.players.sort((a, b) => a.id - b.id);
+        }
+      }
     }
 
-    // Sync enemies by id, restoring static dims/boss metadata from StageConfig
-    const existingById = new Map<number, Enemy>();
-    for (const e of this.enemies.enemies) existingById.set(e.id, e);
-    const nextEnemies: Enemy[] = [];
-    let bossRef: Enemy | null = null;
-    for (const se of snap.en) {
+    // Sync enemies by id (Full replaces list; Delta removes enr & upserts en)
+    const unpackEnemyTuple = (se: NetEnemyTuple, existing?: Enemy): Enemy => {
       const id = se[0];
       const kind = NET_ENEMY_KINDS[se[1]] ?? 'trooper';
       const x = se[2];
@@ -766,7 +863,7 @@ export class GameEngine {
       const extra = se[9];
       const dims = restoreEnemyDims(kind, Boolean(cfg.isWorldFinal));
 
-      let e = existingById.get(id);
+      let e = existing;
       if (!e) {
         e = {
           id,
@@ -840,16 +937,24 @@ export class GameEngine {
       } else {
         e.maxHp = dims.defaultMaxHp;
       }
+      return e;
+    };
 
-      nextEnemies.push(e);
-      if (e.kind === 'boss') bossRef = e;
+    const existingById = new Map<number, Enemy>();
+    for (const e of this.enemies.enemies) existingById.set(e.id, e);
+    if (!isDelta) {
+      this.enemies.enemies = (snap.en ?? []).map((se) => unpackEnemyTuple(se, existingById.get(se[0])));
+    } else {
+      for (const remId of snap.enr ?? []) existingById.delete(remId);
+      for (const se of snap.en ?? []) {
+        existingById.set(se[0], unpackEnemyTuple(se, existingById.get(se[0])));
+      }
+      this.enemies.enemies = Array.from(existingById.values());
     }
-    this.enemies.enemies = nextEnemies;
-    this.enemies.boss = bossRef;
+    this.enemies.boss = this.enemies.enemies.find((e) => e.kind === 'boss') ?? null;
 
-    // Sync projectiles with lightweight local trails & restored static visuals
-    const aliveProjIds = new Set<number>();
-    this.combat.projectiles = snap.pr.map((sp): Projectile => {
+    // Sync projectiles (Full replaces list; Delta removes prr & upserts pr)
+    const unpackProjectileTuple = (sp: NetProjectileTuple): Projectile => {
       const id = sp[0];
       const kind = NET_PROJ_KINDS[sp[1]] ?? 'ray_wave';
       const ownerId = sp[2];
@@ -859,7 +964,6 @@ export class GameEngine {
       const chargeLevel = (flags >> 3) & 3;
       const spec = restoreProjectileSpec(kind, chargeLevel, this.players[ownerId]?.accentColor);
 
-      aliveProjIds.add(id);
       let trail = this.guestProjectileTrails.get(id);
       if (!trail) {
         trail = [];
@@ -899,9 +1003,26 @@ export class GameEngine {
         trail,
         deflected: (flags & (1 << 2)) !== 0,
       };
-    });
-    for (const id of this.guestProjectileTrails.keys()) {
-      if (!aliveProjIds.has(id)) this.guestProjectileTrails.delete(id);
+    };
+
+    if (!isDelta) {
+      const nextProjs = (snap.pr ?? []).map(unpackProjectileTuple);
+      const aliveIds = new Set(nextProjs.map((pr) => pr.id));
+      for (const id of this.guestProjectileTrails.keys()) {
+        if (!aliveIds.has(id)) this.guestProjectileTrails.delete(id);
+      }
+      this.combat.projectiles = nextProjs;
+    } else {
+      const projMap = new Map<number, Projectile>();
+      for (const pr of this.combat.projectiles) projMap.set(pr.id, pr);
+      for (const remId of snap.prr ?? []) {
+        projMap.delete(remId);
+        this.guestProjectileTrails.delete(remId);
+      }
+      for (const sp of snap.pr ?? []) {
+        projMap.set(sp[0], unpackProjectileTuple(sp));
+      }
+      this.combat.projectiles = Array.from(projMap.values());
     }
 
     // Sync slash arcs, restoring colors from HERO_PROFILES & player accent
@@ -1128,6 +1249,7 @@ export class GameEngine {
     this.enemies.loadStage(this.stage, cfg);
     this.enemies.setPlayerCountScaling(this.players.length);
     this.combat.reset();
+    this.resetDeltaCache();
     this.story.resetStageTriggers();
     this.bossLocked = false;
     this.bossGateTriggered = false;
@@ -2499,11 +2621,12 @@ export class GameEngine {
     // Host broadcasts authoritative state snapshot at 24 Hz (playing) / 6 Hz (menus)
     if (this.coop.isHost() && this.coop.getPeerCount() > 0) {
       this.syncOnlineMeta(false);
+      this.keyframeTimer += dt;
       this.netStateAcc += dt;
       const interval = this.phase === 'playing' ? 1 / 24 : 1 / 6;
       if (this.netStateAcc >= interval) {
         this.netStateAcc = 0;
-        this.coop.sendState(this.buildWorldSnapshot());
+        this.sendHostState(false);
       }
     }
 
