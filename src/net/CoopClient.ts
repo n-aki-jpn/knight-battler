@@ -3,18 +3,23 @@ import { EnemyKind } from '../game/EnemySystem';
 import { SfxName } from '../game/SoundManager';
 import {
   AreaBannerState,
+  BOSS_DRAW_HEIGHT,
+  ENEMY_DRAW_HEIGHT,
   GamePhase,
+  HERO_IDS,
+  HERO_PROFILES,
   HeroId,
   InputSnapshot,
+  PickupKind,
   PlayerState,
   StageId,
-  StagePickup,
-  WarpEffect,
+  UpgradeId,
   WeaponBannerState,
   WeaponId,
   WeaponPickupState,
   WorldId,
 } from '../game/types';
+import { ALL_WEAPON_IDS, BOSS_WEAPONS } from '../game/Weapons';
 
 export const DEFAULT_COOP_WS_URL = 'wss://chrome-vanguard-coop.aki-n.workers.dev/ws';
 
@@ -44,131 +49,309 @@ export interface NetMenuAction {
   action: NetMenuActionType;
 }
 
-export interface NetPlayerState {
-  id: number;
-  heroId: HeroId;
-  colorIndex: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  facing: 1 | -1;
-  grounded: boolean;
-  hp: number;
-  maxHp: number;
-  lives: number;
-  downed: boolean;
-  downedTimer: number;
-  reviveProgress: number;
-  invulnTimer: number;
-  hoverTimer: number;
-  dashTimer: number;
-  attackTimer: number;
-  chargeTime: number;
-  warpCooldown: number;
-  warpStrikeTimer: number;
-  warpTargetId: number;
-  equippedWeapon: WeaponId | null;
-  pose: PlayerState['pose'];
+// ============================================================================
+// Step 1 Compact Protocol: Enum Lookup Tables, Input Bitmask & Entity Tuples
+// ============================================================================
+
+export const NET_PHASES: readonly GamePhase[] = [
+  'title',
+  'select',
+  'stage_select',
+  'playing',
+  'clear',
+  'ending',
+  'gameover',
+];
+
+export const NET_WORLDS: readonly WorldId[] = ['cyber', 'sky', 'ocean', 'space'];
+export const NET_HEROES: readonly HeroId[] = HERO_IDS;
+export const NET_POSES: readonly PlayerState['pose'][] = [
+  'idle',
+  'run',
+  'jump',
+  'fall',
+  'dash',
+  'attack',
+  'down',
+];
+export const NET_ENEMY_KINDS: readonly EnemyKind[] = [
+  'trooper',
+  'drone',
+  'shielder',
+  'sniper',
+  'bomber',
+  'charger',
+  'miniboss',
+  'boss',
+];
+export const NET_WEAPONS: readonly WeaponId[] = ALL_WEAPON_IDS;
+export const NET_PICKUP_KINDS: readonly PickupKind[] = ['hp_small', 'hp_large', 'stock_up'];
+export const NET_CHARGE_STATES: readonly ('idle' | 'windup' | 'dash')[] = [
+  'idle',
+  'windup',
+  'dash',
+];
+
+export const NET_PROJ_KINDS: readonly ProjectileKind[] = [
+  'ray_wave',
+  'ray_crescent',
+  'axel_plasma',
+  'axel_charge',
+  'axel_beam',
+  'iris_bullet',
+  'iris_homing',
+  'kai_kunai',
+  'kai_shadow_slash',
+  'aegis_lance',
+  'aegis_nova',
+  'luna_star',
+  'luna_starfall',
+  'titan_gatling',
+  'titan_missile',
+  'titan_shockwave',
+  'cryo_lance',
+  'cryo_blizzard',
+  'volt_bolt',
+  'volt_thunder',
+  'venom_orb',
+  'venom_pool',
+  'grav_orb',
+  'grav_vortex',
+  'solar_flare',
+  'solar_beam',
+  'hydro_pulse',
+  'hydro_wave',
+  'aero_blade',
+  'aero_cross',
+  'enemy_orb',
+  'enemy_missile',
+  'enemy_laser',
+];
+
+export function idxOf<T>(arr: readonly T[], val: T, fallback = 0): number {
+  const idx = arr.indexOf(val);
+  return idx >= 0 ? idx : fallback;
 }
 
-export interface NetEnemyState {
-  id: number;
-  kind: EnemyKind;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
+/** [buttonsBitmask, moveX*100, moveY*100] */
+export type PackedInput = [number, number, number];
+
+export function packInput(input: InputSnapshot): PackedInput {
+  let mask = 0;
+  if (input.jumpHeld) mask |= 1 << 0;
+  if (input.jumpPressed) mask |= 1 << 1;
+  if (input.attackHeld) mask |= 1 << 2;
+  if (input.attackPressed) mask |= 1 << 3;
+  if (input.attackReleased) mask |= 1 << 4;
+  if (input.dashPressed) mask |= 1 << 5;
+  if (input.warpPressed) mask |= 1 << 6;
+  if (input.linkPressed) mask |= 1 << 7;
+  if (input.targetSwitchPressed) mask |= 1 << 8;
+  if (input.weaponSwitchPressed) mask |= 1 << 9;
+  return [mask, Math.round(input.moveX * 100), Math.round(input.moveY * 100)];
+}
+
+export function unpackInput(p: PackedInput): InputSnapshot {
+  const mask = p[0] ?? 0;
+  return {
+    moveX: (p[1] ?? 0) / 100,
+    moveY: (p[2] ?? 0) / 100,
+    jumpHeld: (mask & (1 << 0)) !== 0,
+    jumpPressed: (mask & (1 << 1)) !== 0,
+    attackHeld: (mask & (1 << 2)) !== 0,
+    attackPressed: (mask & (1 << 3)) !== 0,
+    attackReleased: (mask & (1 << 4)) !== 0,
+    dashPressed: (mask & (1 << 5)) !== 0,
+    warpPressed: (mask & (1 << 6)) !== 0,
+    linkPressed: (mask & (1 << 7)) !== 0,
+    targetSwitchPressed: (mask & (1 << 8)) !== 0,
+    weaponSwitchPressed: (mask & (1 << 9)) !== 0,
+  };
+}
+
+/**
+ * [id, heroIdx, colorIndex, x, y, vx, vy, flags, hp, lives, poseIdx, weaponIdx,
+ *  warpTargetId, downedTimer, reviveProgress, invulnTimer, hoverTimer,
+ *  dashTimer, attackTimer, chargeTime, warpCooldown, warpStrikeTimer]
+ */
+export type NetPlayerTuple = [
+  number, number, number, number, number, number, number, number, number, number, number, number,
+  number, number, number, number, number, number, number, number, number, number,
+];
+
+/**
+ * [id, kindIdx, x, y, vx, vy, hp, flags, hitFlash, extra?]
+ * extra:
+ *  - sniper (aimTimer > 0): [aimTimer, aimTargetX, aimTargetY]
+ *  - miniboss: [maxHp, minibossHeroIdx]
+ *  - boss: [maxHp]
+ */
+export type NetEnemyTuple = [
+  number, number, number, number, number, number, number, number, number,
+  number[]?,
+];
+
+/** [id, kindIdx, ownerId, x, y, vx, vy, flags] */
+export type NetProjectileTuple = [number, number, number, number, number, number, number, number];
+
+/** [id, ownerId, heroIdx, x, y, radius, startAngle, endAngle, life, maxLife, flags] */
+export type NetSlashArcTuple = [
+  number, number, number, number, number, number, number, number, number, number, number,
+];
+
+/** [id, kindIdx, x, y, vy, age] */
+export type NetPickupTuple = [number, number, number, number, number, number];
+
+/** [x, y, accentColor, life, maxLife, isArrive(0|1)] */
+export type NetWarpTuple = [number, number, string, number, number, number];
+
+export interface NetPackedState {
+  p: number;
+  s: StageId;
+  w: number;
+  sc: number;
+  t: number;
+  f: number;
+  bw?: number;
+  lg: number;
+  lb?: LinkBurstState;
+  wp?: WeaponPickupState;
+  cr?: number;
+  pl: NetPlayerTuple[];
+  en: NetEnemyTuple[];
+  pr: NetProjectileTuple[];
+  sa?: NetSlashArcTuple[];
+  pk?: NetPickupTuple[];
+  wf?: NetWarpTuple[];
+}
+
+export interface RestoredEnemyDims {
   width: number;
   height: number;
-  hp: number;
-  maxHp: number;
-  facing: 1 | -1;
-  active: boolean;
-  dead: boolean;
-  targetable: boolean;
-  hitFlashTimer: number;
-  shieldFront?: boolean;
-  aimTimer?: number;
-  aimTargetX?: number;
-  aimTargetY?: number;
-  chargeState?: 'idle' | 'windup' | 'dash';
-  minibossHeroId?: HeroId;
-  minibossName?: string;
-  enraged?: boolean;
-  bossName?: string;
-  bossColor?: string;
-  bossGlow?: string;
-  phase?: 1 | 2;
+  defaultMaxHp: number;
 }
 
-export interface NetProjectileState {
-  id: number;
+export function restoreEnemyDims(kind: EnemyKind, isWorldFinal: boolean): RestoredEnemyDims {
+  switch (kind) {
+    case 'drone':
+      return { width: 40, height: 42, defaultMaxHp: 60 };
+    case 'shielder':
+      return { width: 38, height: ENEMY_DRAW_HEIGHT, defaultMaxHp: 110 };
+    case 'sniper':
+      return { width: 30, height: 44, defaultMaxHp: 70 };
+    case 'bomber':
+      return { width: 44, height: 34, defaultMaxHp: 85 };
+    case 'charger':
+      return { width: 40, height: 48, defaultMaxHp: 95 };
+    case 'miniboss':
+      return { width: 44, height: 62, defaultMaxHp: 420 };
+    case 'boss':
+      return {
+        width: isWorldFinal ? 124 : 112,
+        height: isWorldFinal ? BOSS_DRAW_HEIGHT + 12 : BOSS_DRAW_HEIGHT,
+        defaultMaxHp: 1000,
+      };
+    case 'trooper':
+    default:
+      return { width: 34, height: ENEMY_DRAW_HEIGHT, defaultMaxHp: 85 };
+  }
+}
+
+export interface RestoredProjectileSpec {
   owner: 'player' | 'enemy';
-  ownerId: number;
   heroId?: HeroId;
   weaponId?: WeaponId;
-  kind: ProjectileKind;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
   width: number;
   height: number;
-  facing: 1 | -1;
   color: string;
   accentColor: string;
-  warpStrike: boolean;
-  chargeLevel: number;
-  deflected?: boolean;
 }
 
-export interface NetSlashArcState {
-  id: number;
-  ownerId: number;
-  heroId: HeroId;
-  x: number;
-  y: number;
-  radius: number;
-  facing: 1 | -1;
-  startAngle: number;
-  endAngle: number;
-  life: number;
-  maxLife: number;
-  color: string;
-  accentColor: string;
-  warpStrike: boolean;
-  chargeLevel: number;
-}
+const WEAPON_BY_PROJ_PREFIX: Array<{ prefix: string; weaponId: WeaponId }> = [
+  { prefix: 'titan_', weaponId: 'titan_arsenal' },
+  { prefix: 'cryo_', weaponId: 'cryo_lance' },
+  { prefix: 'volt_', weaponId: 'volt_chain' },
+  { prefix: 'venom_', weaponId: 'venom_burst' },
+  { prefix: 'grav_', weaponId: 'grav_vortex' },
+  { prefix: 'solar_', weaponId: 'plasma_nova' },
+  { prefix: 'hydro_', weaponId: 'hydro_pulse' },
+  { prefix: 'aero_', weaponId: 'aero_blade' },
+];
 
-export interface NetWorldSnapshot {
-  phase: GamePhase;
-  currentStageId: StageId;
-  selectedWorldId: WorldId;
-  stageSelectCursor: number;
-  stageTime: number;
-  paused: boolean;
-  bossLocked: boolean;
-  midBossLocked: boolean;
-  bossGateTriggered: boolean;
-  bossWarningTimer: number;
-  linkGauge: number;
-  linkBurst: LinkBurstState | null;
-  unlockedWeapons: WeaponId[];
-  areaBanner: AreaBannerState | null;
-  weaponBanner: WeaponBannerState | null;
-  weaponPickup: WeaponPickupState | null;
-  clearAutoReturnTimer: number | null;
-  pickups: StagePickup[];
-  warpEffects: WarpEffect[];
-  players: NetPlayerState[];
-  enemies: NetEnemyState[];
-  projectiles: NetProjectileState[];
-  slashArcs: NetSlashArcState[];
+const HERO_BY_PROJ_PREFIX: Array<{ prefix: string; heroId: HeroId }> = [
+  { prefix: 'ray_', heroId: 'ray' },
+  { prefix: 'axel_', heroId: 'axel' },
+  { prefix: 'iris_', heroId: 'iris' },
+  { prefix: 'kai_', heroId: 'kai' },
+  { prefix: 'aegis_', heroId: 'aegis' },
+  { prefix: 'luna_', heroId: 'luna' },
+];
+
+export function restoreProjectileSpec(
+  kind: ProjectileKind,
+  chargeLevel: number,
+  playerAccent?: string,
+): RestoredProjectileSpec {
+  if (kind === 'enemy_orb' || kind === 'enemy_missile' || kind === 'enemy_laser') {
+    const color = kind === 'enemy_laser' ? '#ff2a6d' : kind === 'enemy_missile' ? '#ff8c2a' : '#ff4466';
+    return {
+      owner: 'enemy',
+      width: kind === 'enemy_laser' ? 36 : kind === 'enemy_missile' ? 22 : 12,
+      height: kind === 'enemy_laser' ? 8 : kind === 'enemy_missile' ? 10 : 12,
+      color,
+      accentColor: '#ffaa44',
+    };
+  }
+
+  const heroEntry = HERO_BY_PROJ_PREFIX.find((h) => kind.startsWith(h.prefix));
+  const weaponEntry = WEAPON_BY_PROJ_PREFIX.find((w) => kind.startsWith(w.prefix));
+  const heroId = heroEntry?.heroId;
+  const weaponId = weaponEntry?.weaponId;
+  const weaponDef = weaponId ? BOSS_WEAPONS[weaponId] : undefined;
+  const baseColor = weaponDef ? weaponDef.color : heroId ? HERO_PROFILES[heroId].color : '#00f0ff';
+  const accentColor = weaponDef ? weaponDef.glowColor : playerAccent ?? baseColor;
+
+  let width = 18;
+  let height = 10;
+  if (kind === 'axel_beam') {
+    width = 460;
+    height = chargeLevel >= 2 ? 46 : 30;
+  } else if (kind === 'solar_beam') {
+    width = 360;
+    height = chargeLevel >= 1 ? 34 : 22;
+  } else if (kind === 'ray_crescent' || kind === 'kai_shadow_slash' || kind === 'hydro_wave') {
+    width = chargeLevel >= 1 ? 46 : 34;
+    height = chargeLevel >= 1 ? 68 : 50;
+  } else if (kind === 'axel_charge' || kind === 'aegis_nova' || kind === 'luna_starfall') {
+    width = chargeLevel >= 2 ? 36 : 26;
+    height = chargeLevel >= 2 ? 28 : 20;
+  } else if (kind === 'ray_wave') {
+    width = 28;
+    height = 38;
+  } else if (kind === 'titan_shockwave' || kind === 'grav_vortex' || kind === 'venom_pool' || kind === 'cryo_blizzard') {
+    width = 48;
+    height = 32;
+  } else if (kind === 'iris_bullet' || kind === 'kai_kunai') {
+    width = 18;
+    height = 6;
+  } else if (kind === 'aero_cross' || kind === 'aero_blade') {
+    width = 28;
+    height = 28;
+  }
+
+  return {
+    owner: 'player',
+    heroId,
+    weaponId,
+    width,
+    height,
+    color: baseColor,
+    accentColor,
+  };
 }
 
 export interface NetEventPacket {
-  kind: 'sfx' | 'popup' | 'ring';
+  kind: 'sfx' | 'popup' | 'ring' | 'meta';
   sound?: SfxName;
   x?: number;
   y?: number;
@@ -177,11 +360,15 @@ export interface NetEventPacket {
   scale?: number;
   radius?: number;
   life?: number;
+  unlockedWeapons?: WeaponId[];
+  unlockedUpgrades?: UpgradeId[];
+  areaBanner?: AreaBannerState | null;
+  weaponBanner?: WeaponBannerState | null;
 }
 
 export interface CoopHandlers {
   onStatus?: (status: OnlineStatus) => void;
-  onState?: (snapshot: NetWorldSnapshot) => void;
+  onState?: (snapshot: NetPackedState) => void;
   onEvent?: (event: NetEventPacket) => void;
   onGuestInput?: (slot: number, input: InputSnapshot) => void;
   onGuestMenuAction?: (slot: number, action: NetMenuAction) => void;
@@ -368,7 +555,7 @@ export class CoopClient {
     });
   }
 
-  public sendState(snapshot: NetWorldSnapshot): void {
+  public sendState(snapshot: NetPackedState): void {
     if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.ws.bufferedAmount > 65536) return;
     try {
@@ -392,7 +579,7 @@ export class CoopClient {
     if (!this.isGuest() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.ws.bufferedAmount > 32768) return;
     try {
-      this.ws.send(JSON.stringify({ type: 'input', data: input }));
+      this.ws.send(JSON.stringify({ type: 'input', d: packInput(input) }));
     } catch {
       // ignore
     }
@@ -460,7 +647,7 @@ export class CoopClient {
     }
 
     if (type === 'state' && this.isGuest()) {
-      this.handlers.onState?.(msg.data as NetWorldSnapshot);
+      this.handlers.onState?.(msg.data as NetPackedState);
       return;
     }
 
@@ -472,7 +659,11 @@ export class CoopClient {
     if (type === 'input' && this.isHost()) {
       const fromSlot = typeof msg.fromSlot === 'number' ? msg.fromSlot : -1;
       if (fromSlot > 0) {
-        this.handlers.onGuestInput?.(fromSlot, msg.data as InputSnapshot);
+        if (Array.isArray(msg.d)) {
+          this.handlers.onGuestInput?.(fromSlot, unpackInput(msg.d as PackedInput));
+        } else if (msg.data) {
+          this.handlers.onGuestInput?.(fromSlot, msg.data as InputSnapshot);
+        }
       }
       return;
     }

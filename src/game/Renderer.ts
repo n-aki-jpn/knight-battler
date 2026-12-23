@@ -23,6 +23,7 @@ import {
   PLAYER_COLOR_PALETTE,
   PlayerState,
   RadioCommsState,
+  Rect,
   RenderContextData,
   SecretRoomSpec,
   StagePickup,
@@ -693,16 +694,23 @@ export class Renderer {
       this.renderMidBossBarriers(ctx, data.stage, data.time);
     }
 
-    // Depart warp pillars behind players
+    const wx1 = vp.world.x;
+    const wx2 = vp.world.x + vp.world.w;
+    const wy1 = vp.world.y;
+    const wy2 = vp.world.y + vp.world.h;
+
+    // Depart warp pillars behind players (viewport-culled)
     for (const ef of data.warpEffects) {
-      if (ef.kind === 'depart') this.renderWarpEffect(ctx, ef);
+      if (ef.kind !== 'depart') continue;
+      if (ef.x < wx1 - 90 || ef.x > wx2 + 90 || ef.y < wy1 - 220 || ef.y > wy2 + 120) continue;
+      this.renderWarpEffect(ctx, ef);
     }
 
     // Enemies (Troopers, Drones, Boss Titan) with X + Y viewport culling
     for (const enemy of enemies) {
       if (enemy.dead || enemy.hp <= 0) continue;
-      if (enemy.x + enemy.width < vp.world.x - 100 || enemy.x - enemy.width > vp.world.x + vp.world.w + 100) continue;
-      if (enemy.y < vp.world.y - 120 || enemy.y - enemy.height > vp.world.y + vp.world.h + 120) continue;
+      if (enemy.x + enemy.width < wx1 - 100 || enemy.x - enemy.width > wx2 + 100) continue;
+      if (enemy.y < wy1 - 120 || enemy.y - enemy.height > wy2 + 120) continue;
       this.renderEnemy(ctx, enemy, data.time);
     }
 
@@ -721,19 +729,22 @@ export class Renderer {
       this.renderLinkBurstWorldVfx(ctx, linkBurst, data.time);
     }
 
-    // Players sorted slightly by id for consistent layering
+    // Players sorted slightly by id for consistent layering (viewport-culled)
     for (const p of data.players) {
+      if (p.x < wx1 - 120 || p.x > wx2 + 120 || p.y < wy1 - 120 || p.y - p.height > wy2 + 120) continue;
       this.renderPlayer(ctx, p, data.stage, data.time);
     }
 
-    // Combat projectiles, slash arcs, sparks, and popups
+    // Combat projectiles, slash arcs, sparks, and popups (viewport-culled)
     if (combat) {
-      this.renderCombatEffects(ctx, combat, data.time);
+      this.renderCombatEffects(ctx, combat, data.time, vp.world);
     }
 
-    // Arrive warp pillars in front of players
+    // Arrive warp pillars in front of players (viewport-culled)
     for (const ef of data.warpEffects) {
-      if (ef.kind === 'arrive') this.renderWarpEffect(ctx, ef);
+      if (ef.kind !== 'arrive') continue;
+      if (ef.x < wx1 - 90 || ef.x > wx2 + 90 || ef.y < wy1 - 220 || ef.y > wy2 + 120) continue;
+      this.renderWarpEffect(ctx, ef);
     }
 
     ctx.restore();
@@ -3683,17 +3694,46 @@ export class Renderer {
     ctx.restore();
   }
 
-  private renderCombatEffects(ctx: CanvasRenderingContext2D, combat: CombatRenderData, time: number): void {
+  private renderCombatEffects(
+    ctx: CanvasRenderingContext2D,
+    combat: CombatRenderData,
+    time: number,
+    viewWorld?: Rect,
+  ): void {
+    const vx1 = viewWorld ? viewWorld.x : -Infinity;
+    const vx2 = viewWorld ? viewWorld.x + viewWorld.w : Infinity;
+    const vy1 = viewWorld ? viewWorld.y : -Infinity;
+    const vy2 = viewWorld ? viewWorld.y + viewWorld.h : Infinity;
+
     for (const arc of combat.slashArcs) {
+      if (
+        arc.x + arc.radius < vx1 - 60 ||
+        arc.x - arc.radius > vx2 + 60 ||
+        arc.y + arc.radius < vy1 - 60 ||
+        arc.y - arc.radius > vy2 + 60
+      ) {
+        continue;
+      }
       this.renderSlashArc(ctx, arc);
     }
     for (const proj of combat.projectiles) {
+      const pad = Math.max(proj.width, proj.height) * 0.5 + 90;
+      if (proj.x + pad < vx1 || proj.x - pad > vx2 || proj.y + pad < vy1 || proj.y - pad > vy2) {
+        continue;
+      }
       this.renderProjectile(ctx, proj, time);
     }
     for (const sp of combat.hitSparks) {
+      const pad = sp.size + 48;
+      if (sp.x + pad < vx1 || sp.x - pad > vx2 || sp.y + pad < vy1 || sp.y - pad > vy2) {
+        continue;
+      }
       this.renderHitSpark(ctx, sp);
     }
     for (const pop of combat.damagePopups) {
+      if (pop.x < vx1 - 120 || pop.x > vx2 + 120 || pop.y < vy1 - 80 || pop.y > vy2 + 80) {
+        continue;
+      }
       this.renderDamagePopup(ctx, pop);
     }
   }
@@ -4639,15 +4679,17 @@ export class Renderer {
 
     ctx.save();
     ctx.scale(facing, 1);
-    if (e.hitFlash && e.hitFlash > 0) {
-      ctx.filter = 'brightness(2.2)';
-    }
+    const isHitFlash = Boolean(e.hitFlash && e.hitFlash > 0);
 
     const bossArch: BossArchetype = e.bossArchetype ?? (e.kind === 'boss' ? 'titan' : 'titan');
     if (e.kind === 'miniboss') {
       const heroId = e.minibossHeroId ?? 'kai';
       const heroAsset = this.getHeroAssetId(heroId, false);
-      const darkSprite = heroAsset ? this.assetManager?.getDarkSprite(heroAsset) : null;
+      const darkSprite = heroAsset
+        ? isHitFlash
+          ? this.assetManager?.getBrightSprite(heroAsset, 'dark')
+          : this.assetManager?.getDarkSprite(heroAsset)
+        : null;
       const tAnim = e.animTime ?? time;
       const aura = ctx.createRadialGradient(0, -32, 6, 0, -32, 46);
       aura.addColorStop(0, 'rgba(255, 32, 88, 0.42)');
@@ -4663,7 +4705,7 @@ export class Renderer {
         const drawW = (darkSprite.width / darkSprite.height) * targetH;
         ctx.drawImage(darkSprite, -drawW * 0.5, -targetH + Math.sin(tAnim * 6) * 2, drawW, targetH);
       } else {
-        ctx.fillStyle = '#2a0f2e';
+        ctx.fillStyle = isHitFlash ? '#ffffff' : '#2a0f2e';
         ctx.fillRect(-16, -56, 32, 56);
         ctx.fillStyle = '#ff2858';
         ctx.fillRect(2, -46, 8, 4);
@@ -4678,12 +4720,14 @@ export class Renderer {
     }
 
     if (e.kind === 'shielder') {
-      const trooperSpr = this.assetManager?.getSprite('trooper');
+      const trooperSpr = isHitFlash
+        ? this.assetManager?.getBrightSprite('trooper', 'base')
+        : this.assetManager?.getSprite('trooper');
       if (trooperSpr) {
         const drawW = (trooperSpr.width / trooperSpr.height) * 56;
         ctx.drawImage(trooperSpr, -drawW * 0.5, -56, drawW, 56);
       } else {
-        ctx.fillStyle = '#28405a';
+        ctx.fillStyle = isHitFlash ? '#ffffff' : '#28405a';
         ctx.fillRect(-15, -52, 30, 52);
       }
       if (e.shieldFront) {
@@ -4707,6 +4751,10 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(4, -33, 4.5, 0, Math.PI * 2);
       ctx.fill();
+      if (isHitFlash) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.fillRect(-12, -38, 24, 38);
+      }
       ctx.restore();
       if ((e.aimTimer ?? 0) > 0 && e.aimTargetX !== undefined && e.aimTargetY !== undefined) {
         ctx.strokeStyle = `rgba(255, 40, 88, ${0.45 + 0.45 * Math.sin(time * 28)})`;
@@ -4725,7 +4773,7 @@ export class Renderer {
     if (e.kind === 'bomber') {
       const tAnim = e.animTime ?? time;
       const by = -20 + Math.sin(tAnim * 4.5) * 4;
-      ctx.fillStyle = '#362c22';
+      ctx.fillStyle = isHitFlash ? '#fff2e0' : '#362c22';
       this.roundRect(ctx, -20, by - 14, 40, 22, 8);
       ctx.fill();
       ctx.strokeStyle = '#ff9618';
@@ -4735,6 +4783,11 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(0, by + 9, 6, 0, Math.PI * 2);
       ctx.fill();
+      if (isHitFlash) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+        this.roundRect(ctx, -20, by - 14, 40, 22, 8);
+        ctx.fill();
+      }
       ctx.restore();
       ctx.restore();
       return;
@@ -4762,6 +4815,11 @@ export class Renderer {
       ctx.lineTo(14, -20);
       ctx.closePath();
       ctx.fill();
+      if (isHitFlash) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        this.roundRect(ctx, -18, -42, 36, 40, 6);
+        ctx.fill();
+      }
       ctx.restore();
       ctx.restore();
       return;
@@ -4769,7 +4827,13 @@ export class Renderer {
 
     const assetId: AssetId =
       e.kind === 'trooper' ? 'trooper' : e.kind === 'drone' ? 'drone' : this.getBossAssetId(bossArch);
-    const sprite = this.assetManager?.getSprite(assetId);
+    const spriteVariant: 'base' | 'recon' =
+      e.kind === 'boss' && bossArch === 'recon_titan' ? 'recon' : 'base';
+    const sprite = isHitFlash
+      ? this.assetManager?.getBrightSprite(assetId, spriteVariant)
+      : spriteVariant === 'recon'
+        ? this.assetManager?.getReconTitanSprite(assetId)
+        : this.assetManager?.getSprite(assetId);
 
     if (sprite) {
       const targetH = e.kind === 'boss' ? (bossArch === 'omega' ? 132 : 110) : e.kind === 'drone' ? 42 : 54;
@@ -4805,10 +4869,6 @@ export class Renderer {
               ? -6 + Math.sin(tAnim * 3.8) * 5
               : Math.sin(tAnim * (e.enraged ? 7 : 3.2)) * 2.2
             : Math.sin(tAnim * 5.2) * 1.1;
-
-      if (bossArch === 'recon_titan' && !(e.hitFlash && e.hitFlash > 0)) {
-        ctx.filter = 'hue-rotate(195deg) saturate(0.65) brightness(1.08)';
-      }
 
       // Note: enemy source sprites face LEFT; flip horizontally when facing RIGHT (+1)
       ctx.scale(-1, 1);
@@ -4855,7 +4915,6 @@ export class Renderer {
           break;
       }
     }
-    ctx.filter = 'none';
     ctx.restore();
 
     // Floating HP bar on damaged regular enemies

@@ -14,12 +14,28 @@ import { getStageConfig, getWorldFinalId, getWorldGrid, getWorldMeta } from './S
 import { StorySystem } from './StorySystem';
 import {
   CoopClient,
-  NetEnemyState,
+  idxOf,
+  NET_CHARGE_STATES,
+  NET_ENEMY_KINDS,
+  NET_HEROES,
+  NET_PHASES,
+  NET_PICKUP_KINDS,
+  NET_POSES,
+  NET_PROJ_KINDS,
+  NET_WEAPONS,
+  NET_WORLDS,
+  NetEnemyTuple,
   NetEventPacket,
   NetMenuAction,
-  NetPlayerState,
-  NetWorldSnapshot,
+  NetPackedState,
+  NetPickupTuple,
+  NetPlayerTuple,
+  NetProjectileTuple,
+  NetSlashArcTuple,
+  NetWarpTuple,
   OnlineStatus,
+  restoreEnemyDims,
+  restoreProjectileSpec,
 } from '../net/CoopClient';
 import {
   AreaBannerState,
@@ -29,6 +45,7 @@ import {
   GameSnapshot,
   HERO_DEFAULT_ORDER,
   HERO_IDS,
+  HERO_PROFILES,
   HeroId,
   InputSnapshot,
   LOGICAL_H,
@@ -41,6 +58,7 @@ import {
   StageId,
   StagePickup,
   UPGRADE_CATALOG,
+  UpgradeId,
   WarpEffect,
   WeaponBannerState,
   WeaponId,
@@ -108,6 +126,8 @@ export class GameEngine {
   private pendingGuestInput: InputSnapshot | null = null;
   private lastHostEventMs = new Map<string, number>();
   private guestProjectileTrails = new Map<number, Array<{ x: number; y: number }>>();
+  private lastSentMetaKey = '';
+  private guestUpgrades: UpgradeId[] = [];
 
   private players: Player[] = [];
   private warpEffects: WarpEffect[] = [];
@@ -403,6 +423,7 @@ export class GameEngine {
           this.input.clearRemoteInput(s);
         }
       }
+      this.syncOnlineMeta(true);
       this.coop.sendState(this.buildWorldSnapshot());
     }
 
@@ -428,129 +449,187 @@ export class GameEngine {
       else if (msg.action === 'hero_next') this.cyclePlayerHero(slot, 1);
       else if (msg.action === 'color_prev') this.cyclePlayerColor(slot, -1);
       else if (msg.action === 'color_next') this.cyclePlayerColor(slot, 1);
+      this.syncOnlineMeta(true);
       this.coop.sendState(this.buildWorldSnapshot());
     }
   }
 
-  private buildWorldSnapshot(): NetWorldSnapshot {
-    const r1 = (n: number): number => Math.round(n * 10) / 10;
-    return {
-      phase: this.phase,
-      currentStageId: this.currentStageId,
-      selectedWorldId: this.selectedWorldId,
-      stageSelectCursor: this.stageSelectCursor,
-      stageTime: r1(this.stageTime),
-      paused: this.paused,
-      bossLocked: this.bossLocked,
-      midBossLocked: this.midBossLocked,
-      bossGateTriggered: this.bossGateTriggered,
-      bossWarningTimer: r1(this.enemies.bossWarningTimer),
-      linkGauge: r1(this.combat.getLinkGauge()),
-      linkBurst: this.combat.linkBurst ? { ...this.combat.linkBurst } : null,
+  private syncOnlineMeta(force = false): void {
+    if (!this.coop.isHost() || this.coop.getPeerCount() === 0) return;
+    const key = [
+      this.unlockedWeapons.join(','),
+      this.campaign.unlockedUpgrades.join(','),
+      this.areaBanner ? `${this.areaBanner.code}:${this.areaBanner.name}` : '',
+      this.weaponBanner ? `${this.weaponBanner.weaponId}:${this.weaponBanner.text}` : '',
+    ].join('|');
+    if (!force && key === this.lastSentMetaKey) return;
+    this.lastSentMetaKey = key;
+    this.coop.sendEvent({
+      kind: 'meta',
       unlockedWeapons: [...this.unlockedWeapons],
+      unlockedUpgrades: [...this.campaign.unlockedUpgrades],
       areaBanner: this.areaBanner ? { ...this.areaBanner } : null,
       weaponBanner: this.weaponBanner ? { ...this.weaponBanner } : null,
-      weaponPickup: this.weaponPickup ? { ...this.weaponPickup } : null,
-      clearAutoReturnTimer: this.clearAutoReturnTimer !== null ? r1(this.clearAutoReturnTimer) : null,
-      pickups: this.pickups.map((pk) => ({ ...pk, x: r1(pk.x), y: r1(pk.y), vy: r1(pk.vy) })),
-      warpEffects: this.warpEffects.map((w) => ({ ...w, x: r1(w.x), y: r1(w.y), life: r1(w.life) })),
-      players: this.players.map((p): NetPlayerState => ({
-        id: p.id,
-        heroId: p.heroId,
-        colorIndex: p.colorIndex,
-        x: r1(p.x),
-        y: r1(p.y),
-        vx: r1(p.vx),
-        vy: r1(p.vy),
-        facing: p.facing,
-        grounded: p.grounded,
-        hp: Math.round(p.hp),
-        maxHp: p.maxHp,
-        lives: p.lives,
-        downed: p.downed,
-        downedTimer: r1(p.downedTimer),
-        reviveProgress: r1(p.reviveProgress),
-        invulnTimer: r1(p.invulnTimer),
-        hoverTimer: r1(p.hoverTimer),
-        dashTimer: r1(p.dashTimer),
-        attackTimer: r1(p.attackTimer),
-        chargeTime: r1(p.chargeTime),
-        warpCooldown: r1(p.warpCooldown),
-        warpStrikeTimer: r1(p.warpStrikeTimer),
-        warpTargetId: p.warpTargetId,
-        equippedWeapon: p.equippedWeapon,
-        pose: p.pose,
-      })),
-      enemies: this.enemies.enemies
-        .filter((e) => !e.dead && (e.active || e.kind === 'boss' || e.kind === 'miniboss'))
-        .slice(0, 48)
-        .map((e): NetEnemyState => ({
-          id: e.id,
-          kind: e.kind,
-          x: r1(e.x),
-          y: r1(e.y),
-          vx: r1(e.vx),
-          vy: r1(e.vy),
-          width: e.width,
-          height: e.height,
-          hp: Math.round(e.hp),
-          maxHp: e.maxHp,
-          facing: e.facing,
-          active: e.active,
-          dead: e.dead,
-          targetable: e.targetable,
-          hitFlashTimer: r1(e.hitFlashTimer),
-          shieldFront: e.shieldFront,
-          aimTimer: e.aimTimer !== undefined ? r1(e.aimTimer) : undefined,
-          aimTargetX: e.aimTargetX !== undefined ? r1(e.aimTargetX) : undefined,
-          aimTargetY: e.aimTargetY !== undefined ? r1(e.aimTargetY) : undefined,
-          chargeState: e.chargeState,
-          minibossHeroId: e.minibossHeroId,
-          minibossName: e.minibossName,
-          enraged: e.enraged,
-          bossName: e.bossName,
-          bossColor: e.bossColor,
-          bossGlow: e.bossGlow,
-          phase: e.phase,
-        })),
-      projectiles: this.combat.projectiles.slice(0, 64).map((pr) => ({
-        id: pr.id,
-        owner: pr.owner,
-        ownerId: pr.ownerId,
-        heroId: pr.heroId,
-        weaponId: pr.weaponId,
-        kind: pr.kind,
-        x: r1(pr.x),
-        y: r1(pr.y),
-        vx: r1(pr.vx),
-        vy: r1(pr.vy),
-        width: pr.width,
-        height: pr.height,
-        facing: pr.facing,
-        color: pr.color,
-        accentColor: pr.accentColor,
-        warpStrike: pr.warpStrike,
-        chargeLevel: pr.chargeLevel,
-        deflected: pr.deflected,
-      })),
-      slashArcs: this.combat.slashArcs.slice(0, 16).map((sa) => ({
-        id: sa.id,
-        ownerId: sa.ownerId,
-        heroId: sa.heroId,
-        x: r1(sa.x),
-        y: r1(sa.y),
-        radius: sa.radius,
-        facing: sa.facing,
-        startAngle: sa.startAngle,
-        endAngle: sa.endAngle,
-        life: r1(sa.life),
-        maxLife: r1(sa.maxLife),
-        color: sa.color,
-        accentColor: sa.accentColor,
-        warpStrike: sa.warpStrike,
-        chargeLevel: sa.chargeLevel,
-      })),
+    });
+  }
+
+  private buildWorldSnapshot(): NetPackedState {
+    const r1 = (n: number): number => Math.round(n * 10) / 10;
+    const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+    let stateFlags = 0;
+    if (this.paused) stateFlags |= 1 << 0;
+    if (this.bossLocked) stateFlags |= 1 << 1;
+    if (this.midBossLocked) stateFlags |= 1 << 2;
+    if (this.bossGateTriggered) stateFlags |= 1 << 3;
+
+    const pl: NetPlayerTuple[] = this.players.map((p): NetPlayerTuple => {
+      let flags = 0;
+      if (p.facing === 1) flags |= 1 << 0;
+      if (p.grounded) flags |= 1 << 1;
+      if (p.downed) flags |= 1 << 2;
+      const weaponIdx = p.equippedWeapon ? idxOf(NET_WEAPONS, p.equippedWeapon, -1) : -1;
+      return [
+        p.id,
+        idxOf(NET_HEROES, p.heroId),
+        p.colorIndex,
+        r1(p.x),
+        r1(p.y),
+        r1(p.vx),
+        r1(p.vy),
+        flags,
+        Math.round(p.hp),
+        p.lives,
+        idxOf(NET_POSES, p.pose),
+        weaponIdx,
+        p.warpTargetId,
+        r1(p.downedTimer),
+        r1(p.reviveProgress),
+        r1(p.invulnTimer),
+        r1(p.hoverTimer),
+        r1(p.dashTimer),
+        r1(p.attackTimer),
+        r1(p.chargeTime),
+        r1(p.warpCooldown),
+        r1(p.warpStrikeTimer),
+      ];
+    });
+
+    const en: NetEnemyTuple[] = this.enemies.enemies
+      .filter((e) => !e.dead && (e.active || e.kind === 'boss' || e.kind === 'miniboss'))
+      .slice(0, 48)
+      .map((e): NetEnemyTuple => {
+        let flags = 0;
+        if (e.facing === 1) flags |= 1 << 0;
+        if (e.targetable) flags |= 1 << 1;
+        if (e.shieldFront) flags |= 1 << 2;
+        if (e.enraged) flags |= 1 << 3;
+        if (e.phase === 2) flags |= 1 << 4;
+        if (e.chargeState) flags |= idxOf(NET_CHARGE_STATES, e.chargeState) << 5;
+
+        const base: NetEnemyTuple = [
+          e.id,
+          idxOf(NET_ENEMY_KINDS, e.kind),
+          r1(e.x),
+          r1(e.y),
+          r1(e.vx),
+          r1(e.vy),
+          Math.round(e.hp),
+          flags,
+          r1(e.hitFlashTimer),
+        ];
+
+        if (e.kind === 'sniper' && (e.aimTimer ?? 0) > 0) {
+          base.push([r1(e.aimTimer ?? 0), r1(e.aimTargetX ?? e.x), r1(e.aimTargetY ?? e.y)]);
+        } else if (e.kind === 'miniboss') {
+          base.push([Math.round(e.maxHp), idxOf(NET_HEROES, e.minibossHeroId ?? 'kai')]);
+        } else if (e.kind === 'boss') {
+          base.push([Math.round(e.maxHp)]);
+        }
+        return base;
+      });
+
+    const pr: NetProjectileTuple[] = this.combat.projectiles.slice(0, 64).map((proj): NetProjectileTuple => {
+      let flags = 0;
+      if (proj.facing === 1) flags |= 1 << 0;
+      if (proj.warpStrike) flags |= 1 << 1;
+      if (proj.deflected) flags |= 1 << 2;
+      flags |= (Math.min(3, Math.max(0, Math.round(proj.chargeLevel))) & 3) << 3;
+      return [
+        proj.id,
+        idxOf(NET_PROJ_KINDS, proj.kind),
+        proj.ownerId,
+        r1(proj.x),
+        r1(proj.y),
+        r1(proj.vx),
+        r1(proj.vy),
+        flags,
+      ];
+    });
+
+    const out: NetPackedState = {
+      p: idxOf(NET_PHASES, this.phase),
+      s: this.currentStageId,
+      w: idxOf(NET_WORLDS, this.selectedWorldId),
+      sc: this.stageSelectCursor,
+      t: r1(this.stageTime),
+      f: stateFlags,
+      lg: r1(this.combat.getLinkGauge()),
+      pl,
+      en,
+      pr,
     };
+
+    if (this.enemies.bossWarningTimer > 0) out.bw = r1(this.enemies.bossWarningTimer);
+    if (this.combat.linkBurst) out.lb = { ...this.combat.linkBurst };
+    if (this.weaponPickup) out.wp = { ...this.weaponPickup };
+    if (this.clearAutoReturnTimer !== null) out.cr = r1(this.clearAutoReturnTimer);
+
+    if (this.combat.slashArcs.length > 0) {
+      out.sa = this.combat.slashArcs.slice(0, 16).map((sa): NetSlashArcTuple => {
+        let flags = 0;
+        if (sa.facing === 1) flags |= 1 << 0;
+        if (sa.warpStrike) flags |= 1 << 1;
+        flags |= (Math.min(3, Math.max(0, Math.round(sa.chargeLevel))) & 3) << 2;
+        return [
+          sa.id,
+          sa.ownerId,
+          idxOf(NET_HEROES, sa.heroId),
+          r1(sa.x),
+          r1(sa.y),
+          Math.round(sa.radius),
+          r2(sa.startAngle),
+          r2(sa.endAngle),
+          r2(sa.life),
+          r2(sa.maxLife),
+          flags,
+        ];
+      });
+    }
+
+    if (this.pickups.length > 0) {
+      out.pk = this.pickups.map((pk): NetPickupTuple => [
+        pk.id,
+        idxOf(NET_PICKUP_KINDS, pk.kind),
+        r1(pk.x),
+        r1(pk.y),
+        r1(pk.vy),
+        r1(pk.age),
+      ]);
+    }
+
+    if (this.warpEffects.length > 0) {
+      out.wf = this.warpEffects.map((wf): NetWarpTuple => [
+        r1(wf.x),
+        r1(wf.y),
+        wf.accentColor,
+        r2(wf.life),
+        r2(wf.maxLife),
+        wf.kind === 'arrive' ? 1 : 0,
+      ]);
+    }
+
+    return out;
   }
 
   private applyHostEvent(ev: NetEventPacket): void {
@@ -560,224 +639,297 @@ export class GameEngine {
       this.combat.spawnPopup(ev.x, ev.y, ev.text, ev.color ?? '#ffffff', ev.scale ?? 1.0, 'damage');
     } else if (ev.kind === 'ring' && ev.x !== undefined && ev.y !== undefined) {
       this.combat.spawnRing(ev.x, ev.y, ev.radius ?? 40, ev.color ?? '#00f0ff', ev.life ?? 0.4);
+    } else if (ev.kind === 'meta') {
+      if (ev.unlockedWeapons) this.unlockedWeapons = [...ev.unlockedWeapons];
+      if (ev.unlockedUpgrades) {
+        this.guestUpgrades = [...ev.unlockedUpgrades];
+        for (const p of this.players) {
+          p.applyUpgrades(this.guestUpgrades);
+        }
+      }
+      if (ev.areaBanner !== undefined) this.areaBanner = ev.areaBanner;
+      if (ev.weaponBanner !== undefined) this.weaponBanner = ev.weaponBanner;
+      this.emitState();
     }
   }
 
-  private applyHostSnapshot(snap: NetWorldSnapshot): void {
-    if (snap.currentStageId !== this.currentStageId) {
-      this.currentStageId = snap.currentStageId;
-      const cfg = getStageConfig(snap.currentStageId);
+  private applyHostSnapshot(snap: NetPackedState): void {
+    if (snap.s !== this.currentStageId) {
+      this.currentStageId = snap.s;
+      const cfg = getStageConfig(snap.s);
       this.stage.buildForStage(cfg);
       this.enemies.loadStage(this.stage, cfg);
       this.combat.reset();
       this.guestProjectileTrails.clear();
     }
 
-    this.phase = snap.phase;
-    this.selectedWorldId = snap.selectedWorldId;
-    this.stageSelectCursor = snap.stageSelectCursor;
-    if (Math.abs(snap.stageTime - this.stageTime) > 0.25) {
-      this.stageTime = snap.stageTime;
+    const cfg = getStageConfig(this.currentStageId);
+    this.phase = NET_PHASES[snap.p] ?? 'playing';
+    this.selectedWorldId = NET_WORLDS[snap.w] ?? 'cyber';
+    this.stageSelectCursor = snap.sc;
+    if (Math.abs(snap.t - this.stageTime) > 0.25) {
+      this.stageTime = snap.t;
     }
-    this.paused = snap.paused;
-    this.bossLocked = snap.bossLocked;
-    this.midBossLocked = snap.midBossLocked;
-    this.bossGateTriggered = snap.bossGateTriggered;
-    this.enemies.bossWarningTimer = snap.bossWarningTimer;
-    this.combat.linkGauge = snap.linkGauge;
-    this.combat.linkBurst = snap.linkBurst;
-    this.unlockedWeapons = [...snap.unlockedWeapons];
-    this.areaBanner = snap.areaBanner;
-    this.weaponBanner = snap.weaponBanner;
-    this.weaponPickup = snap.weaponPickup;
-    this.clearAutoReturnTimer = snap.clearAutoReturnTimer;
-    this.pickups = snap.pickups;
-    this.warpEffects = snap.warpEffects;
+    this.paused = (snap.f & (1 << 0)) !== 0;
+    this.bossLocked = (snap.f & (1 << 1)) !== 0;
+    this.midBossLocked = (snap.f & (1 << 2)) !== 0;
+    this.bossGateTriggered = (snap.f & (1 << 3)) !== 0;
+    this.enemies.bossWarningTimer = snap.bw ?? 0;
+    this.combat.linkGauge = snap.lg;
+    this.combat.linkBurst = snap.lb ?? null;
+    this.weaponPickup = snap.wp ?? null;
+    this.clearAutoReturnTimer = snap.cr ?? null;
+
+    this.pickups = (snap.pk ?? []).map((t): StagePickup => ({
+      id: t[0],
+      kind: NET_PICKUP_KINDS[t[1]] ?? 'hp_small',
+      x: t[2],
+      y: t[3],
+      vy: t[4],
+      age: t[5],
+      collected: false,
+    }));
+
+    this.warpEffects = (snap.wf ?? []).map((t): WarpEffect => ({
+      x: t[0],
+      y: t[1],
+      accentColor: t[2],
+      life: t[3],
+      maxLife: t[4],
+      kind: t[5] === 1 ? 'arrive' : 'depart',
+    }));
 
     // Sync players with light smoothing for sub-160px steps
-    while (this.players.length > snap.players.length) {
+    while (this.players.length > snap.pl.length) {
       this.players.pop();
     }
-    for (let i = 0; i < snap.players.length; i++) {
-      const sp = snap.players[i];
+    for (let i = 0; i < snap.pl.length; i++) {
+      const sp = snap.pl[i];
+      const id = sp[0];
+      const heroId = NET_HEROES[sp[1]] ?? 'ray';
+      const colorIndex = sp[2];
+      const x = sp[3];
+      const y = sp[4];
+      const flags = sp[7];
+      const weaponIdx = sp[11];
+
       let p = this.players[i];
       if (!p) {
-        p = new Player(sp.id, sp.heroId, sp.x, sp.y);
+        p = new Player(id, heroId, x, y);
+        p.applyUpgrades(this.guestUpgrades);
         this.players.push(p);
       }
-      if (p.heroId !== sp.heroId) p.setHero(sp.heroId);
-      if (p.colorIndex !== sp.colorIndex) p.setColorIndex(sp.colorIndex);
-      if (Math.hypot(sp.x - p.x, sp.y - p.y) > 160) {
-        p.x = sp.x;
-        p.y = sp.y;
-      } else {
-        p.x += (sp.x - p.x) * 0.65;
-        p.y += (sp.y - p.y) * 0.65;
+      if (p.heroId !== heroId) {
+        p.setHero(heroId);
+        p.applyUpgrades(this.guestUpgrades);
       }
-      p.vx = sp.vx;
-      p.vy = sp.vy;
-      p.facing = sp.facing;
-      p.grounded = sp.grounded;
-      p.hp = sp.hp;
-      p.maxHp = sp.maxHp;
-      p.lives = sp.lives;
-      p.downed = sp.downed;
-      p.downedTimer = sp.downedTimer;
-      p.reviveProgress = sp.reviveProgress;
-      p.invulnTimer = sp.invulnTimer;
-      p.hoverTimer = sp.hoverTimer;
-      p.dashTimer = sp.dashTimer;
-      p.attackTimer = sp.attackTimer;
-      p.chargeTime = sp.chargeTime;
-      p.warpCooldown = sp.warpCooldown;
-      p.warpStrikeTimer = sp.warpStrikeTimer;
-      p.warpTargetId = sp.warpTargetId;
-      p.equippedWeapon = sp.equippedWeapon;
-      p.pose = sp.pose;
+      if (p.colorIndex !== colorIndex) p.setColorIndex(colorIndex);
+      if (Math.hypot(x - p.x, y - p.y) > 160) {
+        p.x = x;
+        p.y = y;
+      } else {
+        p.x += (x - p.x) * 0.65;
+        p.y += (y - p.y) * 0.65;
+      }
+      p.vx = sp[5];
+      p.vy = sp[6];
+      p.facing = (flags & (1 << 0)) !== 0 ? 1 : -1;
+      p.grounded = (flags & (1 << 1)) !== 0;
+      p.downed = (flags & (1 << 2)) !== 0;
+      p.hp = sp[8];
+      p.lives = sp[9];
+      p.pose = NET_POSES[sp[10]] ?? 'idle';
+      p.equippedWeapon = weaponIdx >= 0 ? (NET_WEAPONS[weaponIdx] ?? null) : null;
+      p.warpTargetId = sp[12];
+      p.downedTimer = sp[13];
+      p.reviveProgress = sp[14];
+      p.invulnTimer = sp[15];
+      p.hoverTimer = sp[16];
+      p.dashTimer = sp[17];
+      p.attackTimer = sp[18];
+      p.chargeTime = sp[19];
+      p.warpCooldown = sp[20];
+      p.warpStrikeTimer = sp[21];
     }
 
-    // Sync enemies by id
+    // Sync enemies by id, restoring static dims/boss metadata from StageConfig
     const existingById = new Map<number, Enemy>();
     for (const e of this.enemies.enemies) existingById.set(e.id, e);
     const nextEnemies: Enemy[] = [];
     let bossRef: Enemy | null = null;
-    for (const se of snap.enemies) {
-      let e = existingById.get(se.id);
+    for (const se of snap.en) {
+      const id = se[0];
+      const kind = NET_ENEMY_KINDS[se[1]] ?? 'trooper';
+      const x = se[2];
+      const y = se[3];
+      const flags = se[7];
+      const extra = se[9];
+      const dims = restoreEnemyDims(kind, Boolean(cfg.isWorldFinal));
+
+      let e = existingById.get(id);
       if (!e) {
         e = {
-          id: se.id,
-          kind: se.kind,
-          x: se.x,
-          y: se.y,
-          vx: se.vx,
-          vy: se.vy,
-          width: se.width,
-          height: se.height,
-          hp: se.hp,
-          maxHp: se.maxHp,
-          baseMaxHp: se.maxHp,
-          facing: se.facing,
-          active: se.active,
-          dead: se.dead,
-          targetable: se.targetable,
-          hitFlashTimer: se.hitFlashTimer,
-          spawnX: se.x,
-          spawnY: se.y,
-          patrolMinX: se.x - 100,
-          patrolMaxX: se.x + 100,
+          id,
+          kind,
+          x,
+          y,
+          vx: se[4],
+          vy: se[5],
+          width: dims.width,
+          height: dims.height,
+          hp: se[6],
+          maxHp: dims.defaultMaxHp,
+          baseMaxHp: dims.defaultMaxHp,
+          facing: (flags & (1 << 0)) !== 0 ? 1 : -1,
+          active: true,
+          dead: false,
+          targetable: (flags & (1 << 1)) !== 0,
+          hitFlashTimer: se[8],
+          spawnX: x,
+          spawnY: y,
+          patrolMinX: x - 100,
+          patrolMaxX: x + 100,
           fireCooldown: 1,
           animTime: 0,
-          hoverBaseY: se.y,
+          hoverBaseY: y,
           hoverPhase: 0,
           takeDamage: () => false,
         };
       } else {
-        if (Math.hypot(se.x - e.x, se.y - e.y) > 140) {
-          e.x = se.x;
-          e.y = se.y;
+        if (Math.hypot(x - e.x, y - e.y) > 140) {
+          e.x = x;
+          e.y = y;
         } else {
-          e.x += (se.x - e.x) * 0.65;
-          e.y += (se.y - e.y) * 0.65;
+          e.x += (x - e.x) * 0.65;
+          e.y += (y - e.y) * 0.65;
         }
       }
-      e.vx = se.vx;
-      e.vy = se.vy;
-      e.width = se.width;
-      e.height = se.height;
-      e.hp = se.hp;
-      e.maxHp = se.maxHp;
-      e.facing = se.facing;
-      e.active = se.active;
-      e.dead = se.dead;
-      e.targetable = se.targetable;
-      e.hitFlashTimer = se.hitFlashTimer;
-      e.shieldFront = se.shieldFront;
-      e.aimTimer = se.aimTimer;
-      e.aimTargetX = se.aimTargetX;
-      e.aimTargetY = se.aimTargetY;
-      e.chargeState = se.chargeState;
-      e.minibossHeroId = se.minibossHeroId;
-      e.minibossName = se.minibossName;
-      e.enraged = se.enraged;
-      e.bossName = se.bossName;
-      e.bossColor = se.bossColor;
-      e.bossGlow = se.bossGlow;
-      e.phase = se.phase;
+      e.vx = se[4];
+      e.vy = se[5];
+      e.width = dims.width;
+      e.height = dims.height;
+      e.hp = se[6];
+      e.facing = (flags & (1 << 0)) !== 0 ? 1 : -1;
+      e.active = true;
+      e.dead = false;
+      e.targetable = (flags & (1 << 1)) !== 0;
+      e.shieldFront = (flags & (1 << 2)) !== 0;
+      e.enraged = (flags & (1 << 3)) !== 0;
+      e.phase = (flags & (1 << 4)) !== 0 ? 2 : 1;
+      e.chargeState = NET_CHARGE_STATES[(flags >> 5) & 3] ?? 'idle';
+      e.hitFlashTimer = se[8];
+
+      if (kind === 'sniper') {
+        if (extra && extra.length >= 3) {
+          e.aimTimer = extra[0];
+          e.aimTargetX = extra[1];
+          e.aimTargetY = extra[2];
+        } else {
+          e.aimTimer = 0;
+        }
+      } else if (kind === 'miniboss') {
+        e.maxHp = extra && extra[0] ? extra[0] : dims.defaultMaxHp;
+        e.minibossHeroId = extra && extra[1] !== undefined ? (NET_HEROES[extra[1]] ?? 'kai') : (cfg.midBossHero ?? 'kai');
+        e.minibossName = cfg.midBossName ?? 'DARK RIVAL';
+      } else if (kind === 'boss') {
+        e.maxHp = extra && extra[0] ? extra[0] : cfg.bossHp;
+        e.bossArchetype = cfg.bossArchetype;
+        e.bossName = cfg.bossName;
+        e.bossColor = cfg.bossColor;
+        e.bossGlow = cfg.bossGlow;
+      } else {
+        e.maxHp = dims.defaultMaxHp;
+      }
+
       nextEnemies.push(e);
       if (e.kind === 'boss') bossRef = e;
     }
     this.enemies.enemies = nextEnemies;
     this.enemies.boss = bossRef;
 
-    // Sync projectiles with lightweight local trails
+    // Sync projectiles with lightweight local trails & restored static visuals
     const aliveProjIds = new Set<number>();
-    this.combat.projectiles = snap.projectiles.map((sp): Projectile => {
-      aliveProjIds.add(sp.id);
-      let trail = this.guestProjectileTrails.get(sp.id);
+    this.combat.projectiles = snap.pr.map((sp): Projectile => {
+      const id = sp[0];
+      const kind = NET_PROJ_KINDS[sp[1]] ?? 'ray_wave';
+      const ownerId = sp[2];
+      const x = sp[3];
+      const y = sp[4];
+      const flags = sp[7];
+      const chargeLevel = (flags >> 3) & 3;
+      const spec = restoreProjectileSpec(kind, chargeLevel, this.players[ownerId]?.accentColor);
+
+      aliveProjIds.add(id);
+      let trail = this.guestProjectileTrails.get(id);
       if (!trail) {
         trail = [];
-        this.guestProjectileTrails.set(sp.id, trail);
+        this.guestProjectileTrails.set(id, trail);
       }
-      trail.push({ x: sp.x, y: sp.y });
+      trail.push({ x, y });
       if (trail.length > 6) trail.shift();
       return {
-        id: sp.id,
-        owner: sp.owner,
-        ownerId: sp.ownerId,
-        heroId: sp.heroId,
-        weaponId: sp.weaponId,
-        kind: sp.kind,
-        x: sp.x,
-        y: sp.y,
-        vx: sp.vx,
-        vy: sp.vy,
-        width: sp.width,
-        height: sp.height,
-        facing: sp.facing,
+        id,
+        owner: spec.owner,
+        ownerId,
+        heroId: spec.heroId,
+        weaponId: spec.weaponId,
+        kind,
+        x,
+        y,
+        vx: sp[5],
+        vy: sp[6],
+        width: spec.width,
+        height: spec.height,
+        facing: (flags & (1 << 0)) !== 0 ? 1 : -1,
         damage: 0,
         pierce: false,
         pierceLeft: 0,
         life: 1,
         maxLife: 1,
-        color: sp.color,
-        accentColor: sp.accentColor,
-        warpStrike: sp.warpStrike,
-        chargeLevel: sp.chargeLevel,
+        color: spec.color,
+        accentColor: spec.accentColor,
+        warpStrike: (flags & (1 << 1)) !== 0,
+        chargeLevel,
         hitIds: new Set<number>(),
         homing: false,
         homingSpeed: 0,
         homingTurnRate: 0,
         wavePhase: 0,
-        baseY: sp.y,
+        baseY: y,
         trail,
-        deflected: sp.deflected,
+        deflected: (flags & (1 << 2)) !== 0,
       };
     });
     for (const id of this.guestProjectileTrails.keys()) {
       if (!aliveProjIds.has(id)) this.guestProjectileTrails.delete(id);
     }
 
-    // Sync slash arcs
-    this.combat.slashArcs = snap.slashArcs.map((sa): SlashArc => ({
-      id: sa.id,
-      ownerId: sa.ownerId,
-      heroId: sa.heroId,
-      x: sa.x,
-      y: sa.y,
-      radius: sa.radius,
-      facing: sa.facing,
-      startAngle: sa.startAngle,
-      endAngle: sa.endAngle,
-      damage: 0,
-      life: sa.life,
-      maxLife: sa.maxLife,
-      color: sa.color,
-      accentColor: sa.accentColor,
-      warpStrike: sa.warpStrike,
-      chargeLevel: sa.chargeLevel,
-      canDeflect: false,
-      hitIds: new Set<number>(),
-    }));
+    // Sync slash arcs, restoring colors from HERO_PROFILES & player accent
+    this.combat.slashArcs = (snap.sa ?? []).map((sa): SlashArc => {
+      const ownerId = sa[1];
+      const heroId = NET_HEROES[sa[2]] ?? 'ray';
+      const flags = sa[10];
+      return {
+        id: sa[0],
+        ownerId,
+        heroId,
+        x: sa[3],
+        y: sa[4],
+        radius: sa[5],
+        facing: (flags & (1 << 0)) !== 0 ? 1 : -1,
+        startAngle: sa[6],
+        endAngle: sa[7],
+        damage: 0,
+        life: sa[8],
+        maxLife: sa[9],
+        color: HERO_PROFILES[heroId].color,
+        accentColor: this.players[ownerId]?.accentColor ?? HERO_PROFILES[heroId].color,
+        warpStrike: (flags & (1 << 1)) !== 0,
+        chargeLevel: (flags >> 2) & 3,
+        canDeflect: false,
+        hitIds: new Set<number>(),
+      };
+    });
 
     this.syncBgmTrack();
     this.emitState();
@@ -2260,6 +2412,14 @@ export class GameEngine {
         dp.y += dp.vy * dt;
         if (dp.life <= 0) this.combat.damagePopups.splice(i, 1);
       }
+      if (this.areaBanner) {
+        this.areaBanner.timer -= dt;
+        if (this.areaBanner.timer <= 0) this.areaBanner = null;
+      }
+      if (this.weaponBanner) {
+        this.weaponBanner.timer -= dt;
+        if (this.weaponBanner.timer <= 0) this.weaponBanner = null;
+      }
       this.camera.update(
         this.players,
         this.stage,
@@ -2338,6 +2498,7 @@ export class GameEngine {
 
     // Host broadcasts authoritative state snapshot at 24 Hz (playing) / 6 Hz (menus)
     if (this.coop.isHost() && this.coop.getPeerCount() > 0) {
+      this.syncOnlineMeta(false);
       this.netStateAcc += dt;
       const interval = this.phase === 'playing' ? 1 / 24 : 1 / 6;
       if (this.netStateAcc >= interval) {

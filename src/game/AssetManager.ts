@@ -680,6 +680,112 @@ export class AssetManager {
     return canvas;
   }
 
+  /**
+   * Returns a cool steel-cyan recolored sprite for recon_titan (replaces ctx.filter hue-rotate).
+   */
+  public getReconTitanSprite(id: AssetId): HTMLCanvasElement | null {
+    const base = this.getSprite(id);
+    if (!base) return null;
+    const key = `${id}:recon`;
+    const cached = this.paletteCache.get(key);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = base.width;
+    canvas.height = base.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+
+    try {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 8) continue;
+        const r = d[i] / 255;
+        const g = d[i + 1] / 255;
+        const b = d[i + 2] / 255;
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const delta = max - min;
+        let h = 0;
+        if (delta > 0.0001) {
+          if (max === r) h = ((g - b) / delta + 6) % 6;
+          else if (max === g) h = (b - r) / delta + 2;
+          else h = (r - g) / delta + 4;
+          h *= 60;
+        }
+        const s = max > 0.0001 ? (delta / max) * 0.65 : 0;
+        const v = Math.min(1, max * 1.08);
+        const nh = (h + 195) % 360;
+        const c = v * s;
+        const x = c * (1 - Math.abs(((nh / 60) % 2) - 1));
+        const m = v - c;
+        let nr = 0;
+        let ng = 0;
+        let nb = 0;
+        if (nh < 60) [nr, ng, nb] = [c, x, 0];
+        else if (nh < 120) [nr, ng, nb] = [x, c, 0];
+        else if (nh < 180) [nr, ng, nb] = [0, c, x];
+        else if (nh < 240) [nr, ng, nb] = [0, x, c];
+        else if (nh < 300) [nr, ng, nb] = [x, 0, c];
+        else [nr, ng, nb] = [c, 0, x];
+
+        d[i] = Math.round((nr + m) * 255);
+        d[i + 1] = Math.round((ng + m) * 255);
+        d[i + 2] = Math.round((nb + m) * 255);
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      return base;
+    }
+    this.paletteCache.set(key, canvas);
+    return canvas;
+  }
+
+  /**
+   * Returns a cached hit-flash bright sprite (replaces ctx.filter brightness(2.2)).
+   */
+  public getBrightSprite(
+    id: AssetId,
+    variant: 'base' | 'dark' | 'recon' = 'base',
+  ): HTMLCanvasElement | null {
+    const key = `${id}:bright:${variant}`;
+    const cached = this.paletteCache.get(key);
+    if (cached) return cached;
+
+    const source =
+      variant === 'dark'
+        ? this.getDarkSprite(id)
+        : variant === 'recon'
+          ? this.getReconTitanSprite(id)
+          : this.getSprite(id);
+    if (!source) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return source;
+    ctx.drawImage(source, 0, 0);
+
+    try {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 8) continue;
+        d[i] = Math.min(255, Math.round(d[i] * 2.2));
+        d[i + 1] = Math.min(255, Math.round(d[i + 1] * 2.2));
+        d[i + 2] = Math.min(255, Math.round(d[i + 2] * 2.2));
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      return source;
+    }
+    this.paletteCache.set(key, canvas);
+    return canvas;
+  }
+
   private clearPaletteCacheFor(id: AssetId): void {
     const prefix = `${id}:`;
     for (const k of this.paletteCache.keys()) {
