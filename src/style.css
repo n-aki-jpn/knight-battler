@@ -577,6 +577,19 @@ body.touch-compact #game-canvas {
   background: rgba(0, 240, 255, 0.35);
 }
 
+.touch-chg-btn {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  padding: 0 9px;
+}
+
+.touch-chg-btn.is-on {
+  border-color: #ffe066;
+  color: #fff6c2;
+  background: rgba(130, 88, 12, 0.62);
+  box-shadow: 0 0 10px rgba(255, 224, 85, 0.45);
+}
+
 .touch-stick-zone {
   position: absolute;
   left: max(12px, env(safe-area-inset-left));
@@ -657,10 +670,10 @@ body.touch-compact #game-canvas {
 }
 
 .touch-jmp {
-  width: 62px;
-  height: 62px;
-  right: 4px;
-  bottom: 4px;
+  width: 64px;
+  height: 64px;
+  right: 6px;
+  bottom: 8px;
   font-size: 13px;
   border-color: rgba(16, 255, 176, 0.72);
   background: rgba(8, 34, 30, 0.48);
@@ -669,11 +682,20 @@ body.touch-compact #game-canvas {
 .touch-atk {
   width: 66px;
   height: 66px;
-  right: 76px;
+  right: 74px;
   bottom: 18px;
   font-size: 13px;
   border-color: rgba(0, 240, 255, 0.8);
   background: rgba(6, 28, 48, 0.52);
+}
+
+.touch-atk.auto-ready {
+  box-shadow: 0 0 14px rgba(255, 224, 85, 0.42), inset 0 0 10px rgba(0, 240, 255, 0.25);
+}
+
+.touch-btn.slide-combo {
+  border-color: #55ffdd;
+  box-shadow: 0 0 16px rgba(85, 255, 221, 0.75);
 }
 
 .touch-atk.charging {

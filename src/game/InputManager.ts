@@ -67,6 +67,7 @@ export interface TouchInputState {
   link: boolean;
   weaponSwitch: boolean;
   pause: boolean;
+  autoCharge: boolean;
 }
 
 function emptyTouchState(): TouchInputState {
@@ -82,6 +83,7 @@ function emptyTouchState(): TouchInputState {
     link: false,
     weaponSwitch: false,
     pause: false,
+    autoCharge: false,
   };
 }
 
@@ -147,6 +149,8 @@ export class InputManager {
   private keysReleased = new Set<string>();
   private touchState: TouchInputState = emptyTouchState();
   private touchPrev: ButtonMemory = makeButtonMemory();
+  private touchAutoChargeSec = 0;
+  private lastTouchTickMs = 0;
   private padPrev: ButtonMemory[] = [
     makeButtonMemory(),
     makeButtonMemory(),
@@ -311,6 +315,8 @@ export class InputManager {
   public resetTouchState(): void {
     this.touchState = emptyTouchState();
     this.touchPrev = makeButtonMemory();
+    this.touchAutoChargeSec = 0;
+    this.lastTouchTickMs = 0;
   }
 
   public pollPausePressed(): boolean {
@@ -483,13 +489,48 @@ export class InputManager {
     if (!this.touchState.active) return;
     const t = this.touchState;
     const p = this.touchPrev;
+    const now = performance.now();
+    const dtSec = this.lastTouchTickMs > 0 ? Math.min(0.1, (now - this.lastTouchTickMs) / 1000) : 1 / 60;
+    this.lastTouchTickMs = now;
+
     if (Math.abs(t.moveX) > 0.05) input.moveX = t.moveX;
     if (Math.abs(t.moveY) > 0.05) input.moveY = t.moveY;
     if (t.jump) input.jumpHeld = true;
     if (t.jump && !p.jump) input.jumpPressed = true;
-    if (t.attack) input.attackHeld = true;
-    if (t.attack && !p.attack) input.attackPressed = true;
-    if (!t.attack && p.attack) input.attackReleased = true;
+
+    if (t.autoCharge) {
+      const rawDown = t.attack;
+      const rawJustPressed = rawDown && !p.attack;
+      const rawJustReleased = !rawDown && p.attack;
+      if (rawJustPressed) {
+        if (this.touchAutoChargeSec >= 0.52) {
+          input.attackHeld = false;
+          input.attackReleased = true;
+        } else {
+          input.attackHeld = false;
+          input.attackPressed = true;
+        }
+        this.touchAutoChargeSec = 0;
+      } else if (rawJustReleased) {
+        if (this.touchAutoChargeSec >= 0.52) {
+          input.attackHeld = false;
+          input.attackReleased = true;
+          this.touchAutoChargeSec = 0;
+        } else {
+          input.attackHeld = true;
+          this.touchAutoChargeSec = Math.min(2.0, this.touchAutoChargeSec + dtSec);
+        }
+      } else {
+        input.attackHeld = true;
+        this.touchAutoChargeSec = Math.min(2.0, this.touchAutoChargeSec + dtSec);
+      }
+    } else {
+      this.touchAutoChargeSec = 0;
+      if (t.attack) input.attackHeld = true;
+      if (t.attack && !p.attack) input.attackPressed = true;
+      if (!t.attack && p.attack) input.attackReleased = true;
+    }
+
     if (t.dash && !p.dash) input.dashPressed = true;
     if (t.warp && !p.warp) input.warpPressed = true;
     if (t.targetSwitch && !p.targetSwitch) input.targetSwitchPressed = true;
